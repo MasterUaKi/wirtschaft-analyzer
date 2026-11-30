@@ -1,0 +1,73 @@
+{
+  "version": "0.3.0",
+  "release_date": "2026-11-30",
+  "author": "Oleh Riabtsev (MasterUaKi)",
+  "disclaimer": "Analytical decision-support parameters for research and backtesting only; not financial or investment advice.",
+
+  "forecasting": {
+    "default_horizon_seconds": 3600,
+    "enable_semantic_predictor": true,
+    "min_matched_headlines_for_directional": 3,
+    "min_abs_sentiment_for_system1": 0.2,
+    "neutral_delta_band_pct": 0.15
+  },
+
+  "calibration": {
+    "enabled": true,
+    "min_samples": 3,
+    "learning_rate": 0.35,
+    "max_brier_before_damping": 0.25,
+    "up_direction_shrinkage_factor": 1.0,
+    "down_direction_shrinkage_factor": 1.0
+  },
+
+  "self_healing": {
+    "enabled": true,
+    "timeout_sec": 10.0,
+    "cache_fallback_urls": true,
+    "retry_immediately_in_cycle": true,
+    "enable_stooq_csv_parser": true,
+    "enable_yahoo_json_parser": true,
+    "exchange_suffixes": [
+      ".DE",
+      ".F",
+      ".HM",
+      ".MU",
+      ".BE",
+      ".DU",
+      ".SG",
+      ".PA",
+      ".L",
+      ".TO",
+      ".SW"
+    ]
+  },
+
+  "signal_policy": {
+    "min_calibrated_probability": 0.6,
+    "min_buy_delta_pct": 0.5,
+    "max_sell_delta_pct": -0.5,
+    "allow_fallback_assisted_signals": true,
+    "hold_on_stale_data": true,
+    "hold_on_low_headline_count": true
+  },
+
+  "retrospective": {
+    "default_days": 30,
+    "write_json_report": true,
+    "write_markdown_report": true,
+    "reports_subdir": "retrospectives",
+    "min_verified_for_tuning": 10,
+    "target_direction_accuracy": 0.6,
+    "max_up_down_accuracy_gap": 0.1,
+    "max_brier_degradation_lift": 0.01
+  },
+
+  "analysis_widgets": {
+    "show_calibration_panel": true,
+    "show_feed_healing_panel": true,
+    "show_retrospective_panel": true,
+    "show_signal_breakdown": true,
+    "default_top_slices_limit": 10
+  }
+}

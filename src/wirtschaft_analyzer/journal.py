@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/journal.py
-# Version: 0.3.0 | Release Date: 2026-11-30
+# Version: 0.3.1 | Release Date: 2026-11-30
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Persistent SQLite audit journal recording every forecast decision, evidence snapshot, and verified outcome.
-# DE: Persistentes SQLite-Audit-Journal zur Protokollierung jeder Prognoseentscheidung, Evidenz und Verifikation.
+# EN: Persistent SQLite audit journal recording forecast decisions, BUY/SELL/HOLD signals, snapshots, and outcomes.
+# DE: Persistentes SQLite-Audit-Journal zur Protokollierung von Prognosen, BUY/SELL/HOLD-Signalen und Ergebnissen.
 
 from __future__ import annotations
 
@@ -13,10 +13,6 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-
-
-def _iso_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _parse_dt(value: Any) -> Optional[datetime]:
@@ -42,10 +38,10 @@ def _parse_dt(value: Any) -> Optional[datetime]:
 
 class DecisionJournalStore:
     """
-    EN: Stores immutable decision snapshots at forecast creation time and attaches
-        post-horizon verification outcomes for retrospective strategy evaluation.
-    DE: Speichert unveränderliche Entscheidungs-Snapshots zum Prognosezeitpunkt und verknüpft
-        nachfolgende Verifikationsergebnisse für die retrospektive Strategiebewertung.
+    EN: Stores immutable decision snapshots and analytical BUY/SELL/HOLD signals at forecast creation time,
+        then attaches post-horizon verification outcomes for retrospective evaluation.
+    DE: Speichert unveränderliche Entscheidungs-Snapshots und BUY/SELL/HOLD-Signale zum Prognosezeitpunkt
+        und verknüpft nachfolgende Verifikationsergebnisse für die retrospektive Auswertung.
     """
 
     def __init__(self, db_path: Path | str) -> None:
@@ -76,6 +72,8 @@ class DecisionJournalStore:
                     raw_probability REAL NOT NULL,
                     calibrated_probability REAL NOT NULL,
                     calibration_bias_applied REAL NOT NULL,
+                    action_signal TEXT NOT NULL DEFAULT 'HOLD',
+                    signal_reason TEXT NOT NULL DEFAULT '',
                     matched_headlines_count INTEGER NOT NULL,
                     avg_sentiment_score REAL,
                     used_fallback_quote INTEGER NOT NULL DEFAULT 0,
@@ -90,6 +88,7 @@ class DecisionJournalStore:
                     actual_price REAL NOT NULL,
                     actual_direction TEXT NOT NULL,
                     actual_delta_pct REAL NOT NULL,
+                    signal_return_pct REAL NOT NULL DEFAULT 0.0,
                     direction_correct INTEGER NOT NULL,
                     brier_score REAL NOT NULL,
                     absolute_error REAL NOT NULL,
@@ -103,10 +102,30 @@ class DecisionJournalStore:
                     ON decision_records(decided_at, ticker);
                 CREATE INDEX IF NOT EXISTS idx_decisions_mode
                     ON decision_records(decision_mode, status);
+                CREATE INDEX IF NOT EXISTS idx_decisions_signal
+                    ON decision_records(action_signal, status);
                 CREATE INDEX IF NOT EXISTS idx_outcomes_cause
                     ON decision_outcomes(root_cause, direction_correct);
                 """
             )
+            self._ensure_columns()
+
+    def _ensure_columns(self) -> None:
+        rec_cols = {
+            str(r["name"])
+            for r in self._conn.execute("PRAGMA table_info(decision_records)").fetchall()
+        }
+        if "action_signal" not in rec_cols:
+            self._conn.execute("ALTER TABLE decision_records ADD COLUMN action_signal TEXT NOT NULL DEFAULT 'HOLD'")
+        if "signal_reason" not in rec_cols:
+            self._conn.execute("ALTER TABLE decision_records ADD COLUMN signal_reason TEXT NOT NULL DEFAULT ''")
+
+        out_cols = {
+            str(r["name"])
+            for r in self._conn.execute("PRAGMA table_info(decision_outcomes)").fetchall()
+        }
+        if "signal_return_pct" not in out_cols:
+            self._conn.execute("ALTER TABLE decision_outcomes ADD COLUMN signal_return_pct REAL NOT NULL DEFAULT 0.0")
 
     def record_decision(
         self,
@@ -122,6 +141,8 @@ class DecisionJournalStore:
         predicted_delta_pct: float,
         raw_probability: float,
         calibrated_probability: float,
+        action_signal: str = "HOLD",
+        signal_reason: str = "",
         calibration_bias_applied: float = 0.0,
         matched_headlines_count: int = 0,
         avg_sentiment_score: Optional[float] = None,
@@ -157,10 +178,11 @@ class DecisionJournalStore:
                     decision_mode, model_or_rule_id, baseline_price,
                     predicted_direction, predicted_delta_pct, predicted_price,
                     raw_probability, calibrated_probability, calibration_bias_applied,
+                    action_signal, signal_reason,
                     matched_headlines_count, avg_sentiment_score,
                     used_fallback_quote, used_fallback_news,
                     evidence_snapshot_json, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
                 """,
                 (
                     decision_id,
@@ -179,6 +201,8 @@ class DecisionJournalStore:
                     float(raw_probability),
                     float(calibrated_probability),
                     float(calibration_bias_applied),
+                    str(action_signal or "HOLD").upper(),
+                    str(signal_reason or ""),
                     int(matched_headlines_count),
                     float(avg_sentiment_score) if avg_sentiment_score is not None else None,
                     1 if used_fallback_quote else 0,
@@ -204,8 +228,8 @@ class DecisionJournalStore:
         verified_at: Optional[datetime] = None,
     ) -> Optional[str]:
         """
-        EN: Attaches a verified outcome to the decision matching hypothesis_id and updates status.
-        DE: Verknüpft das Verifikationsergebnis mit der Entscheidung zur hypothesis_id und aktualisiert den Status.
+        EN: Attaches a verified outcome to the decision matching hypothesis_id and computes signal return.
+        DE: Verknüpft das Verifikationsergebnis mit der Entscheidung zur hypothesis_id und berechnet den Signal-Return.
         """
         row = self._conn.execute(
             "SELECT * FROM decision_records WHERE hypothesis_id = ?",
@@ -252,6 +276,15 @@ class DecisionJournalStore:
             if absolute_error is not None
             else abs(pred_px - act_px)
         )
+
+        signal_code = str(row["action_signal"] or "HOLD").upper()
+        if signal_code == "BUY":
+            signal_return = computed_delta
+        elif signal_code == "SELL":
+            signal_return = -computed_delta
+        else:
+            signal_return = 0.0
+
         ver_dt = _parse_dt(verified_at) or datetime.now(timezone.utc)
 
         with self._conn:
@@ -259,14 +292,15 @@ class DecisionJournalStore:
                 """
                 INSERT INTO decision_outcomes (
                     decision_id, verified_at, actual_price, actual_direction,
-                    actual_delta_pct, direction_correct, brier_score,
-                    absolute_error, root_cause, healing_action, diagnostic_notes
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    actual_delta_pct, signal_return_pct, direction_correct,
+                    brier_score, absolute_error, root_cause, healing_action, diagnostic_notes
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(decision_id) DO UPDATE SET
                     verified_at = excluded.verified_at,
                     actual_price = excluded.actual_price,
                     actual_direction = excluded.actual_direction,
                     actual_delta_pct = excluded.actual_delta_pct,
+                    signal_return_pct = excluded.signal_return_pct,
                     direction_correct = excluded.direction_correct,
                     brier_score = excluded.brier_score,
                     absolute_error = excluded.absolute_error,
@@ -280,6 +314,7 @@ class DecisionJournalStore:
                     act_px,
                     act_dir,
                     computed_delta,
+                    round(signal_return, 4),
                     1 if is_correct else 0,
                     computed_brier,
                     computed_abs_err,
@@ -312,6 +347,7 @@ class DecisionJournalStore:
                 o.actual_price,
                 o.actual_direction,
                 o.actual_delta_pct,
+                o.signal_return_pct,
                 o.direction_correct,
                 o.brier_score,
                 o.absolute_error,

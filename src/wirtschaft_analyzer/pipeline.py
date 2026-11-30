@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/pipeline.py
-# Version: 0.3.0 | Release Date: 2026-11-30
+# Version: 0.3.1 | Release Date: 2026-11-30
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Closed-loop market pipeline integrating DecisionJournalStore and MonthlyRetrospectiveAnalyzer.
-# DE: Geschlossene Markt-Pipeline mit Integration von DecisionJournalStore und MonthlyRetrospectiveAnalyzer.
+# EN: Closed-loop market pipeline integrating StrategyConfig, StrategySignalEngine, DecisionJournalStore, and MonthlyRetrospectiveAnalyzer.
+# DE: Geschlossene Markt-Pipeline mit Integration von StrategyConfig, StrategySignalEngine, DecisionJournalStore und MonthlyRetrospectiveAnalyzer.
 
 from __future__ import annotations
 
@@ -39,16 +39,17 @@ from wirtschaft_analyzer.journal import DecisionJournalStore
 from wirtschaft_analyzer.models import FeedDiagnostic, InstrumentConfig, NewsEvent, QuoteTick
 from wirtschaft_analyzer.retrospective import MonthlyRetrospectiveAnalyzer, MonthlyRetrospectiveReport
 from wirtschaft_analyzer.rules import sentiment_momentum_rule
+from wirtschaft_analyzer.strategy_signals import StrategyConfig, StrategySignalEngine, load_strategy_config
 
 
 class MarketForecastPipeline:
     """
     EN: Closed-loop testbed orchestrating entity resolution, bitemporal graph ingestion,
         System 1/2 neuro-symbolic prediction, probability calibration, cached feed self-healing,
-        decision journaling, due verification, root-cause diagnostics, and monthly retrospectives.
+        BUY/SELL/HOLD signal evaluation, decision journaling, due verification, and retrospectives.
     DE: Geschlossenes Testbed für Entitätsauflösung, bitemporale Graphenaufnahme,
         System-1/2-Prognose, Wahrscheinlichkeitskalibrierung, gecachten Feed-Self-Healing,
-        Entscheidungsjournal, Verifikation, Ursachenanalyse und monatliche Retrospektiven.
+        BUY/SELL/HOLD-Signale, Entscheidungsjournal, Verifikation und Retrospektiven.
     """
 
     def __init__(
@@ -59,10 +60,14 @@ class MarketForecastPipeline:
         enable_semantic_predictor: bool = True,
         enable_calibration: bool = True,
         enable_self_healing: bool = True,
+        strategy_config: Optional[StrategyConfig] = None,
     ) -> None:
         self.instruments = instruments
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.strategy_config = strategy_config or load_strategy_config()
+        self.signal_engine = StrategySignalEngine(config=self.strategy_config)
+
         self.default_horizon_seconds = default_horizon_seconds
         self.enable_calibration = enable_calibration
         self.enable_self_healing = enable_self_healing
@@ -79,7 +84,9 @@ class MarketForecastPipeline:
         self.journal = DecisionJournalStore(self.data_dir / "decision_journal.db")
         self.retrospective = MonthlyRetrospectiveAnalyzer(
             journal=self.journal,
-            reports_dir=self.data_dir / "retrospectives",
+            reports_dir=self.data_dir / str(
+                (self.strategy_config.raw.get("retrospective") or {}).get("reports_subdir", "retrospectives")
+            ),
         )
         self.calibrator = ProbabilityCalibrator(min_samples=3, learning_rate=0.35)
         self.root_cause = RootCauseAnalyzer()
@@ -108,27 +115,45 @@ class MarketForecastPipeline:
         self._cached_fallback_urls: Dict[Tuple[str, str], str] = {}
         self.last_diagnostics: List[FeedDiagnostic] = []
         self.last_healing_reports: List[Dict[str, Any]] = []
+        self.last_signals: Dict[str, Dict[str, Any]] = {}
 
     @classmethod
     def from_config_file(
         cls,
         config_path: Path | str,
         data_dir: Path | str = "data",
-        enable_semantic_predictor: bool = True,
-        enable_calibration: bool = True,
-        enable_self_healing: bool = True,
+        enable_semantic_predictor: Optional[bool] = None,
+        enable_calibration: Optional[bool] = None,
+        enable_self_healing: Optional[bool] = None,
+        strategy_config_path: Optional[Path | str] = None,
     ) -> "MarketForecastPipeline":
+        strat_cfg = load_strategy_config(strategy_config_path)
+        forecast_cfg = strat_cfg.raw.get("forecasting") if isinstance(strat_cfg.raw.get("forecasting"), dict) else {}
+        calib_cfg = strat_cfg.raw.get("calibration") if isinstance(strat_cfg.raw.get("calibration"), dict) else {}
+        heal_cfg = strat_cfg.raw.get("self_healing") if isinstance(strat_cfg.raw.get("self_healing"), dict) else {}
+
         raw = json.loads(Path(config_path).read_text(encoding="utf-8"))
         items = [InstrumentConfig.model_validate(item) for item in raw.get("instruments", [])]
-        horizon = int(raw.get("default_horizon_seconds", 3600))
-        return cls(
+        horizon = int(raw.get("default_horizon_seconds") or forecast_cfg.get("default_horizon_seconds") or 3600)
+
+        use_sem = bool(forecast_cfg.get("enable_semantic_predictor", True)) if enable_semantic_predictor is None else enable_semantic_predictor
+        use_cal = bool(calib_cfg.get("enabled", True)) if enable_calibration is None else enable_calibration
+        use_heal = bool(heal_cfg.get("enabled", True)) if enable_self_healing is None else enable_self_healing
+
+        pipe = cls(
             instruments=items,
             data_dir=data_dir,
             default_horizon_seconds=horizon,
-            enable_semantic_predictor=enable_semantic_predictor,
-            enable_calibration=enable_calibration,
-            enable_self_healing=enable_self_healing,
+            enable_semantic_predictor=use_sem,
+            enable_calibration=use_cal,
+            enable_self_healing=use_heal,
+            strategy_config=strat_cfg,
         )
+        pipe.calibrator = ProbabilityCalibrator(
+            min_samples=int(calib_cfg.get("min_samples", 3)),
+            learning_rate=float(calib_cfg.get("learning_rate", 0.35)),
+        )
+        return pipe
 
     def sync_calibration(self) -> CalibrationReport:
         """
@@ -161,7 +186,7 @@ class MarketForecastPipeline:
     ) -> None:
         cid = str(getattr(hyp, "target_canonical_id", "") or "")
         ticker = self._canonical_to_ticker.get(cid) or cid
-        meta = getattr(hyp, "metadata", None) or {}
+        meta = dict(getattr(hyp, "metadata", None) or {})
         src = str(meta.get("source") or getattr(hyp, "source", "") or "neuro_symbolic")
         mode = "system2_semantic" if "semantic" in src.lower() or "deepseek" in src.lower() else "system1_symbolic"
 
@@ -179,6 +204,18 @@ class MarketForecastPipeline:
         matched_hl = int(meta.get("target_matched_headlines") or meta.get("matched_headlines") or 0)
         avg_sent = meta.get("avg_sentiment_score")
         fb_flags = self._fallback_used_by_ticker.get(ticker, {})
+        used_fb = bool(fb_flags.get("quote", False)) or bool(fb_flags.get("news_rss", False))
+
+        sig_eval = self.signal_engine.evaluate(
+            direction=pred_dir,
+            predicted_delta_pct=delta_pct,
+            calibrated_probability=cal_prob,
+            matched_headlines_count=matched_hl,
+            used_fallback=used_fb,
+            stale_data=False,
+            ticker=ticker,
+        )
+        self.last_signals[str(getattr(hyp, "hypothesis_id", ""))] = sig_eval.model_dump()
 
         self.journal.record_decision(
             hypothesis_id=str(getattr(hyp, "hypothesis_id", "")),
@@ -192,6 +229,8 @@ class MarketForecastPipeline:
             predicted_delta_pct=delta_pct,
             raw_probability=raw_prob,
             calibrated_probability=cal_prob,
+            action_signal=sig_eval.signal.value,
+            signal_reason=sig_eval.reason,
             calibration_bias_applied=bias_applied,
             matched_headlines_count=matched_hl,
             avg_sentiment_score=float(avg_sent) if avg_sent is not None else None,
@@ -200,6 +239,7 @@ class MarketForecastPipeline:
             evidence_snapshot={
                 "source": src,
                 "metadata": meta,
+                "signal_evaluation": sig_eval.model_dump(),
                 "cached_fallback_urls": {
                     f"{k[0]}:{k[1]}": v for k, v in self._cached_fallback_urls.items() if k[0] == ticker
                 },
@@ -538,8 +578,8 @@ class MarketForecastPipeline:
         reference_time: Optional[datetime] = None,
     ) -> List[Hypothesis]:
         """
-        EN: Generates, calibrates, and journals forecasts for all tracked instruments.
-        DE: Erzeugt, kalibriert und protokolliert Prognosen für alle verfolgten Instrumente.
+        EN: Generates, calibrates, evaluates BUY/SELL/HOLD signals, and journals forecasts.
+        DE: Erzeugt, kalibriert, bewertet BUY/SELL/HOLD-Signale und protokolliert Prognosen.
         """
         h = int(horizon_seconds or self.default_horizon_seconds)
         ref = reference_time or datetime.now(timezone.utc)
@@ -579,8 +619,8 @@ class MarketForecastPipeline:
         emit_new_hypotheses: bool = True,
     ) -> ClosedLoopCycleResult:
         """
-        EN: Executes a full PyCognition ClosedLoopOrchestrator cycle with probability calibration and journaling.
-        DE: Führt einen vollständigen PyCognition-ClosedLoopOrchestrator-Zyklus mit Kalibrierung und Journal aus.
+        EN: Executes a full PyCognition ClosedLoopOrchestrator cycle with calibration, signals, and journaling.
+        DE: Führt einen vollständigen PyCognition-ClosedLoopOrchestrator-Zyklus mit Kalibrierung, Signalen und Journal aus.
         """
         h = int(horizon_seconds or self.default_horizon_seconds)
         ref = reference_time or datetime.now(timezone.utc)
