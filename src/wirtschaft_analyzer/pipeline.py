@@ -1,16 +1,16 @@
 # File: src/wirtschaft_analyzer/pipeline.py
-# Version: 0.2.4 | Release Date: 2026-11-30
+# Version: 0.2.5 | Release Date: 2026-11-30
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Closed-loop market pipeline integrating PyCognition ClosedLoopOrchestrator, DeepSeekSemanticPredictor, ProbabilityCalibrator, and feed diagnostics.
-# DE: Geschlossene Markt-Pipeline mit PyCognition ClosedLoopOrchestrator, DeepSeekSemanticPredictor, ProbabilityCalibrator und Feed-Diagnose.
+# EN: Closed-loop market pipeline integrating PyCognition ClosedLoopOrchestrator, DeepSeekSemanticPredictor, ProbabilityCalibrator, and FeedSelfHealingService.
+# DE: Geschlossene Markt-Pipeline mit PyCognition ClosedLoopOrchestrator, DeepSeekSemanticPredictor, ProbabilityCalibrator und FeedSelfHealingService.
 
 from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from pycognition.prediction import DeepSeekSemanticPredictor
@@ -34,6 +34,7 @@ from wirtschaft_analyzer.feeds import (
     fetch_news_events_with_diag,
     fetch_quote_tick_with_diag,
 )
+from wirtschaft_analyzer.healing import FeedSelfHealingService
 from wirtschaft_analyzer.models import FeedDiagnostic, InstrumentConfig, NewsEvent, QuoteTick
 from wirtschaft_analyzer.rules import sentiment_momentum_rule
 
@@ -41,10 +42,11 @@ from wirtschaft_analyzer.rules import sentiment_momentum_rule
 class MarketForecastPipeline:
     """
     EN: Closed-loop testbed orchestrating entity resolution, bitemporal graph ingestion,
-        System 1/2 neuro-symbolic prediction, probability calibration, due verification,
-        root-cause diagnostics, and feed telemetry.
+        System 1/2 neuro-symbolic prediction, probability calibration, feed self-healing,
+        due verification, root-cause diagnostics, and feed telemetry.
     DE: Geschlossenes Testbed für Entitätsauflösung, bitemporale Graphenaufnahme,
-        System-1/2-Prognose, Wahrscheinlichkeitskalibrierung, Verifikation, Ursachenanalyse und Feed-Telemetrie.
+        System-1/2-Prognose, Wahrscheinlichkeitskalibrierung, Feed-Selbstheilung,
+        Verifikation, Ursachenanalyse und Feed-Telemetrie.
     """
 
     def __init__(
@@ -54,12 +56,14 @@ class MarketForecastPipeline:
         default_horizon_seconds: int = 3600,
         enable_semantic_predictor: bool = True,
         enable_calibration: bool = True,
+        enable_self_healing: bool = True,
     ) -> None:
         self.instruments = instruments
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.default_horizon_seconds = default_horizon_seconds
         self.enable_calibration = enable_calibration
+        self.enable_self_healing = enable_self_healing
 
         self.graph = TemporalEventGraph(self.data_dir / "temporal_graph.db")
         self.alias_store = AliasMemoryStore(self.data_dir / "alias_memory.db")
@@ -72,6 +76,7 @@ class MarketForecastPipeline:
         )
         self.calibrator = ProbabilityCalibrator(min_samples=3, learning_rate=0.35)
         self.root_cause = RootCauseAnalyzer()
+        self.self_healing = FeedSelfHealingService() if enable_self_healing else None
         self.semantic_predictor = DeepSeekSemanticPredictor() if enable_semantic_predictor else None
         self.predictor = NeuroSymbolicPredictor(
             graph=self.graph,
@@ -91,6 +96,7 @@ class MarketForecastPipeline:
         )
         self._ticker_to_canonical: Dict[str, str] = {}
         self.last_diagnostics: List[FeedDiagnostic] = []
+        self.last_healing_reports: List[Dict[str, Any]] = []
 
     @classmethod
     def from_config_file(
@@ -99,6 +105,7 @@ class MarketForecastPipeline:
         data_dir: Path | str = "data",
         enable_semantic_predictor: bool = True,
         enable_calibration: bool = True,
+        enable_self_healing: bool = True,
     ) -> "MarketForecastPipeline":
         raw = json.loads(Path(config_path).read_text(encoding="utf-8"))
         items = [InstrumentConfig.model_validate(item) for item in raw.get("instruments", [])]
@@ -109,6 +116,7 @@ class MarketForecastPipeline:
             default_horizon_seconds=horizon,
             enable_semantic_predictor=enable_semantic_predictor,
             enable_calibration=enable_calibration,
+            enable_self_healing=enable_self_healing,
         )
 
     def sync_calibration(self) -> CalibrationReport:
@@ -127,6 +135,61 @@ class MarketForecastPipeline:
         if calibrated.probability != hyp.probability:
             self.hypothesis_store.save(calibrated)
         return calibrated
+
+    async def _heal_failed_feed(
+        self,
+        inst: InstrumentConfig,
+        kind: str,
+        url: str,
+        diag: FeedDiagnostic,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        EN: Triggers FeedSelfHealingService when a quote or news RSS feed fails or yields no items.
+        DE: Löst FeedSelfHealingService aus, wenn ein Kurs- oder News-RSS-Feed fehlschlägt.
+        """
+        if not self.enable_self_healing or self.self_healing is None:
+            return None
+        try:
+            if hasattr(self.self_healing, "heal_feed"):
+                res = await self.self_healing.heal_feed(
+                    ticker=inst.ticker,
+                    feed_kind=kind,
+                    url=url,
+                    diagnostic=diag,
+                )
+            elif hasattr(self.self_healing, "heal_rss_feed") and kind == "news_rss":
+                res = await self.self_healing.heal_rss_feed(
+                    ticker=inst.ticker,
+                    rss_url=url,
+                    diagnostic=diag,
+                )
+            elif hasattr(self.self_healing, "heal_quote_feed") and kind == "quote":
+                res = await self.self_healing.heal_quote_feed(
+                    ticker=inst.ticker,
+                    quote_url=url,
+                    diagnostic=diag,
+                )
+            else:
+                res = {"status": "unsupported_heal_signature"}
+            report_entry: Dict[str, Any] = {
+                "ticker": inst.ticker,
+                "feed_kind": kind,
+                "url": url,
+                "error": diag.error,
+                "result": res,
+            }
+            self.last_healing_reports.append(report_entry)
+            return report_entry
+        except Exception as exc:
+            err_entry: Dict[str, Any] = {
+                "ticker": inst.ticker,
+                "feed_kind": kind,
+                "url": url,
+                "error": diag.error,
+                "healing_exception": str(exc),
+            }
+            self.last_healing_reports.append(err_entry)
+            return err_entry
 
     async def ingest_quote(self, tick: QuoteTick) -> str:
         """
@@ -196,12 +259,15 @@ class MarketForecastPipeline:
 
     async def collect_live_cycle(self) -> Dict[str, int]:
         """
-        EN: Executes a live collection cycle for quotes (with fallback) and news feeds.
-        DE: Führt einen Live-Erfassungszyklus für Kurse (inkl. Fallback) und News-Feeds aus.
+        EN: Executes a live collection cycle for quotes (with fallback) and news feeds,
+            invoking FeedSelfHealingService automatically on feed failures.
+        DE: Führt einen Live-Erfassungszyklus für Kurse (inkl. Fallback) und News-Feeds aus
+            und ruft bei Feed-Fehlern automatisch FeedSelfHealingService auf.
         """
         quotes_ingested = 0
         news_ingested = 0
         diagnostics: List[FeedDiagnostic] = []
+        self.last_healing_reports = []
 
         async with httpx.AsyncClient(
             timeout=15.0,
@@ -210,9 +276,10 @@ class MarketForecastPipeline:
         ) as client:
             for inst in self.instruments:
                 tick: Optional[QuoteTick] = None
+                primary_diag: Optional[FeedDiagnostic] = None
                 if inst.quote_url:
-                    tick, diag = await fetch_quote_tick_with_diag(inst.ticker, inst.quote_url, client=client)
-                    diagnostics.append(diag)
+                    tick, primary_diag = await fetch_quote_tick_with_diag(inst.ticker, inst.quote_url, client=client)
+                    diagnostics.append(primary_diag)
                 if tick is None and inst.fallback_quote_url:
                     tick, fb_diag = await fetch_quote_tick_with_diag(
                         inst.ticker, inst.fallback_quote_url, client=client
@@ -221,6 +288,8 @@ class MarketForecastPipeline:
                 if tick is not None:
                     await self.ingest_quote(tick)
                     quotes_ingested += 1
+                elif inst.quote_url and primary_diag is not None and not primary_diag.ok:
+                    await self._heal_failed_feed(inst, "quote", inst.quote_url, primary_diag)
 
                 if inst.news_rss_url:
                     events, n_diag = await fetch_news_events_with_diag(
@@ -232,9 +301,15 @@ class MarketForecastPipeline:
                     for ev in events:
                         await self.ingest_news(ev)
                         news_ingested += 1
+                    if not n_diag.ok or len(events) == 0:
+                        await self._heal_failed_feed(inst, "news_rss", inst.news_rss_url, n_diag)
 
         self.last_diagnostics = diagnostics
-        return {"quotes_ingested": quotes_ingested, "news_ingested": news_ingested}
+        return {
+            "quotes_ingested": quotes_ingested,
+            "news_ingested": news_ingested,
+            "healing_attempts": len(self.last_healing_reports),
+        }
 
     async def generate_hypotheses(
         self,
