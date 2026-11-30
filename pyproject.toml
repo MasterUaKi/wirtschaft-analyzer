@@ -1,5 +1,5 @@
 # File: pyproject.toml
-# Version: 0.2.2 | Release Date: 2026-11-30
+# Version: 0.2.4 | Release Date: 2026-11-30
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
 
@@ -9,8 +9,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wirtschaft-analyzer"
-version = "0.2.2"
-description = "Empirical stock & news forecasting testbed powered by PyCognition: dual-process skill crystallization, bitemporal graphs, and self-healing"
+version = "0.2.4"
+description = "Empirical stock & news forecasting testbed powered by PyCognition: dual-process skill crystallization, bitemporal graphs, semantic prediction, probability calibration, and self-healing"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "LGPL-3.0-or-later" }
@@ -21,7 +21,7 @@ maintainers = [
     { name = "Oleh Riabtsev" }
 ]
 dependencies = [
-    "pycognition>=1.4.6",
+    "pycognition>=1.4.8",
     "httpx>=0.27.0",
     "beautifulsoup4>=4.12.0",
     "pydantic>=2.7.0"

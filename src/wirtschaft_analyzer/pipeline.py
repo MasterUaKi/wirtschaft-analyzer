@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/pipeline.py
-# Version: 0.2.3 | Release Date: 2026-11-30
+# Version: 0.2.4 | Release Date: 2026-11-30
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Closed-loop market pipeline integrating PyCognition ClosedLoopOrchestrator, DeepSeekSemanticPredictor, and feed diagnostics.
-# DE: Geschlossene Markt-Pipeline mit PyCognition ClosedLoopOrchestrator, DeepSeekSemanticPredictor und Feed-Diagnose.
+# EN: Closed-loop market pipeline integrating PyCognition ClosedLoopOrchestrator, DeepSeekSemanticPredictor, ProbabilityCalibrator, and feed diagnostics.
+# DE: Geschlossene Markt-Pipeline mit PyCognition ClosedLoopOrchestrator, DeepSeekSemanticPredictor, ProbabilityCalibrator und Feed-Diagnose.
 
 from __future__ import annotations
 
@@ -18,9 +18,16 @@ from pycognition.prediction.hypothesis import Hypothesis, HypothesisStore
 from pycognition.prediction.predictor import NeuroSymbolicPredictor
 from pycognition.temporal.graph import EntityObservation, TemporalEventGraph
 from pycognition.temporal.resolver import AliasMemoryStore, NeuroSymbolicEntityResolver
-from pycognition.verification.evaluator import EvaluationSummary, HypothesisEvaluator
-from pycognition.verification.loop import ClosedLoopCycleResult, ClosedLoopOrchestrator
-from pycognition.verification.root_cause import HealingDirective, RootCauseAnalyzer
+from pycognition.verification import (
+    CalibrationReport,
+    ClosedLoopCycleResult,
+    ClosedLoopOrchestrator,
+    EvaluationSummary,
+    HealingDirective,
+    HypothesisEvaluator,
+    ProbabilityCalibrator,
+    RootCauseAnalyzer,
+)
 
 from wirtschaft_analyzer.feeds import (
     DEFAULT_HEADERS,
@@ -34,9 +41,10 @@ from wirtschaft_analyzer.rules import sentiment_momentum_rule
 class MarketForecastPipeline:
     """
     EN: Closed-loop testbed orchestrating entity resolution, bitemporal graph ingestion,
-        System 1/2 neuro-symbolic prediction, due verification, root-cause diagnostics, and feed telemetry.
+        System 1/2 neuro-symbolic prediction, probability calibration, due verification,
+        root-cause diagnostics, and feed telemetry.
     DE: Geschlossenes Testbed für Entitätsauflösung, bitemporale Graphenaufnahme,
-        System-1/2-Prognose, Verifikation, Ursachenanalyse und Feed-Telemetrie.
+        System-1/2-Prognose, Wahrscheinlichkeitskalibrierung, Verifikation, Ursachenanalyse und Feed-Telemetrie.
     """
 
     def __init__(
@@ -45,11 +53,13 @@ class MarketForecastPipeline:
         data_dir: Path | str = "data",
         default_horizon_seconds: int = 3600,
         enable_semantic_predictor: bool = True,
+        enable_calibration: bool = True,
     ) -> None:
         self.instruments = instruments
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.default_horizon_seconds = default_horizon_seconds
+        self.enable_calibration = enable_calibration
 
         self.graph = TemporalEventGraph(self.data_dir / "temporal_graph.db")
         self.alias_store = AliasMemoryStore(self.data_dir / "alias_memory.db")
@@ -60,6 +70,7 @@ class MarketForecastPipeline:
             hypothesis_store=self.hypothesis_store,
             db_path=self.data_dir / "verification.db",
         )
+        self.calibrator = ProbabilityCalibrator(min_samples=3, learning_rate=0.35)
         self.root_cause = RootCauseAnalyzer()
         self.semantic_predictor = DeepSeekSemanticPredictor() if enable_semantic_predictor else None
         self.predictor = NeuroSymbolicPredictor(
@@ -87,6 +98,7 @@ class MarketForecastPipeline:
         config_path: Path | str,
         data_dir: Path | str = "data",
         enable_semantic_predictor: bool = True,
+        enable_calibration: bool = True,
     ) -> "MarketForecastPipeline":
         raw = json.loads(Path(config_path).read_text(encoding="utf-8"))
         items = [InstrumentConfig.model_validate(item) for item in raw.get("instruments", [])]
@@ -96,7 +108,25 @@ class MarketForecastPipeline:
             data_dir=data_dir,
             default_horizon_seconds=horizon,
             enable_semantic_predictor=enable_semantic_predictor,
+            enable_calibration=enable_calibration,
         )
+
+    def sync_calibration(self) -> CalibrationReport:
+        """
+        EN: Synchronizes ProbabilityCalibrator with existing verification records and returns report.
+        DE: Synchronisiert den ProbabilityCalibrator mit vorhandenen Verifikationsdaten und liefert den Bericht.
+        """
+        self.calibrator._records.clear()
+        self.calibrator.ingest_records(self.evaluator.list_records())
+        return self.calibrator.compute_report()
+
+    def _apply_calibration_if_enabled(self, hyp: Hypothesis, report: CalibrationReport) -> Hypothesis:
+        if not self.enable_calibration:
+            return hyp
+        calibrated = self.calibrator.calibrate_hypothesis(hyp, report=report)
+        if calibrated.probability != hyp.probability:
+            self.hypothesis_store.save(calibrated)
+        return calibrated
 
     async def ingest_quote(self, tick: QuoteTick) -> str:
         """
@@ -212,11 +242,12 @@ class MarketForecastPipeline:
         reference_time: Optional[datetime] = None,
     ) -> List[Hypothesis]:
         """
-        EN: Generates forecasts for all tracked instruments over the specified horizon.
-        DE: Erzeugt Prognosen für alle verfolgten Instrumente über den angegebenen Horizont.
+        EN: Generates and optionally calibrates forecasts for all tracked instruments.
+        DE: Erzeugt und kalibriert Prognosen für alle verfolgten Instrumente.
         """
         h = horizon_seconds or self.default_horizon_seconds
         ref = reference_time or datetime.now(timezone.utc)
+        report = self.sync_calibration()
         created: List[Hypothesis] = []
 
         news_ids = [
@@ -233,7 +264,7 @@ class MarketForecastPipeline:
                 persist=True,
             )
             if hyp is not None:
-                created.append(hyp)
+                created.append(self._apply_calibration_if_enabled(hyp, report))
         return created
 
     async def run_closed_loop(
@@ -243,23 +274,31 @@ class MarketForecastPipeline:
         emit_new_hypotheses: bool = True,
     ) -> ClosedLoopCycleResult:
         """
-        EN: Executes a full PyCognition ClosedLoopOrchestrator cycle across tracked tickers.
-        DE: Führt einen vollständigen PyCognition-ClosedLoopOrchestrator-Zyklus aus.
+        EN: Executes a full PyCognition ClosedLoopOrchestrator cycle with probability calibration.
+        DE: Führt einen vollständigen PyCognition-ClosedLoopOrchestrator-Zyklus mit Kalibrierung aus.
         """
         h = horizon_seconds or self.default_horizon_seconds
         ref = reference_time or datetime.now(timezone.utc)
+        report = self.sync_calibration()
         news_ids = [
             n.canonical_id for n in self.graph.list_nodes()
             if "sentiment_score" in n.attributes
         ]
         target_ids = list(self._ticker_to_canonical.values())
-        return await self.loop_orchestrator.run_cycle(
+        result = await self.loop_orchestrator.run_cycle(
             target_canonical_ids=target_ids,
             horizon_seconds=h,
             related_canonical_ids=news_ids,
             reference_time=ref,
             emit_new_hypotheses=emit_new_hypotheses,
         )
+        if result.generated_hypotheses:
+            calibrated_list = [
+                self._apply_calibration_if_enabled(h_item, report)
+                for h_item in result.generated_hypotheses
+            ]
+            result = result.model_copy(update={"generated_hypotheses": calibrated_list})
+        return result
 
     def verify_and_diagnose(
         self,
@@ -271,18 +310,5 @@ class MarketForecastPipeline:
         """
         now = reference_time or datetime.now(timezone.utc)
         summary = self.evaluator.evaluate_due(reference_time=now)
-        directives: List[HealingDirective] = []
-        for rec in summary.records:
-            hyp = self.hypothesis_store.get(rec.hypothesis_id)
-            node = self.graph.get_node(rec.target_canonical_id)
-            if hyp is not None:
-                directives.append(
-                    self.root_cause.diagnose(hypothesis=hyp, record=rec, node=node, reference_time=now)
-                )
-        return summary, directives
-
-    def close(self) -> None:
-        self.graph.close()
-        self.alias_store.close()
-        self.hypothesis_store.close()
-        self.evaluator.close()
+        self.sync_calibration()
+        directives: List[HealingDirective] =
