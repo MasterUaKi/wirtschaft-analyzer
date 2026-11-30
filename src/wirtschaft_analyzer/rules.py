@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/rules.py
-# Version: 0.1.1 | Release Date: 2026-11-30
+# Version: 0.1.2 | Release Date: 2026-11-30
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: System 1 symbolic forecasting rules over bitemporal graph context.
-# DE: Symbolische System-1-Prognoseregeln über den bitemporalen Ereignisgraphen.
+# EN: System 1 symbolic forecasting rules over bitemporal graph nodes and edges.
+# DE: Symbolische System-1-Prognoseregeln über Knoten und Kanten des bitemporalen Ereignisgraphen.
 
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ from pycognition.prediction.predictor import PredictionContext
 
 def sentiment_momentum_rule(ctx: PredictionContext, horizon_seconds: int) -> Optional[Hypothesis]:
     """
-    EN: Evaluates aggregated sentiment deltas from related graph edges against current price.
-    DE: Bewertet aggregierte Sentiment-Deltas verbundener Graphenkanten gegen den aktuellen Kurs.
+    EN: Evaluates sentiment scores from related graph nodes and transition deltas against current price.
+    DE: Bewertet Sentiment-Werte aus verknüpften Graphenknoten und Deltas gegen den aktuellen Kurs.
     """
     raw_price = ctx.target_node.attributes.get("price")
     if raw_price is None:
@@ -27,6 +27,15 @@ def sentiment_momentum_rule(ctx: PredictionContext, horizon_seconds: int) -> Opt
         return None
 
     sentiments: List[float] = []
+
+    for rnode in ctx.related_nodes:
+        raw_sent = rnode.attributes.get("sentiment_score")
+        if raw_sent is not None:
+            try:
+                sentiments.append(float(raw_sent))
+            except (TypeError, ValueError):
+                continue
+
     for edge in ctx.related_edges:
         if "sentiment_score" in edge.delta:
             _, new_val = edge.delta["sentiment_score"]
