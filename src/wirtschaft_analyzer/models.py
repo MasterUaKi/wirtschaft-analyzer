@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/models.py
-# Version: 0.1.1 | Release Date: 2026-11-30
+# Version: 0.2.0 | Release Date: 2026-11-30
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Domain data models for tracked instruments, market ticks, and news events.
-# DE: Domänen-Datenmodelle für beobachtete Instrumente, Kursticker und Nachrichtenereignisse.
+# EN: Domain data models for tracked instruments, market ticks, news events, and feed diagnostics.
+# DE: Domänen-Datenmodelle für beobachtete Instrumente, Kursticker, Nachrichten und Feed-Diagnosen.
 
 from __future__ import annotations
 
@@ -14,13 +14,14 @@ from pydantic import BaseModel, Field
 
 class InstrumentConfig(BaseModel):
     """
-    EN: Configuration of a monitored financial instrument and its data feeds.
-    DE: Konfiguration eines beobachteten Finanzinstruments und seiner Datenquellen.
+    EN: Configuration of a monitored financial instrument and its primary/fallback data feeds.
+    DE: Konfiguration eines beobachteten Finanzinstruments und seiner Primär-/Fallback-Quellen.
     """
     ticker: str
     canonical_name: str
     aliases: List[str] = Field(default_factory=list)
     quote_url: Optional[str] = None
+    fallback_quote_url: Optional[str] = None
     news_rss_url: Optional[str] = None
 
 
@@ -53,3 +54,17 @@ class NewsEvent(BaseModel):
     matched_ticker: Optional[str] = None
     valid_time: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     transaction_time: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class FeedDiagnostic(BaseModel):
+    """
+    EN: Structured telemetry record for a single feed fetch attempt (status, item count, error).
+    DE: Strukturierter Telemetrieeintrag für einen Feed-Abruf (Status, Anzahl, Fehler).
+    """
+    ticker: str
+    feed_kind: str
+    url: str
+    ok: bool
+    http_status: Optional[int] = None
+    items_parsed: int = 0
+    error: Optional[str] = None

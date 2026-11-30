@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/pipeline.py
-# Version: 0.1.1 | Release Date: 2026-11-30
+# Version: 0.2.1 | Release Date: 2026-11-30
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Closed-loop market forecast pipeline integrating PyCognition temporal, prediction, and verification layers.
-# DE: Geschlossene Marktprognose-Pipeline mit PyCognition (Temporal-, Prediction- und Verification-Schicht).
+# EN: Closed-loop market pipeline integrating PyCognition ClosedLoopOrchestrator and feed diagnostics.
+# DE: Geschlossene Markt-Pipeline mit PyCognition ClosedLoopOrchestrator und Feed-Diagnose.
 
 from __future__ import annotations
 
@@ -18,19 +18,24 @@ from pycognition.prediction.predictor import NeuroSymbolicPredictor
 from pycognition.temporal.graph import EntityObservation, TemporalEventGraph
 from pycognition.temporal.resolver import AliasMemoryStore, NeuroSymbolicEntityResolver
 from pycognition.verification.evaluator import EvaluationSummary, HypothesisEvaluator
+from pycognition.verification.loop import ClosedLoopCycleResult, ClosedLoopOrchestrator
 from pycognition.verification.root_cause import HealingDirective, RootCauseAnalyzer
 
-from wirtschaft_analyzer.feeds import fetch_news_events, fetch_quote_tick
-from wirtschaft_analyzer.models import InstrumentConfig, NewsEvent, QuoteTick
+from wirtschaft_analyzer.feeds import (
+    DEFAULT_HEADERS,
+    fetch_news_events_with_diag,
+    fetch_quote_tick_with_diag,
+)
+from wirtschaft_analyzer.models import FeedDiagnostic, InstrumentConfig, NewsEvent, QuoteTick
 from wirtschaft_analyzer.rules import sentiment_momentum_rule
 
 
 class MarketForecastPipeline:
     """
     EN: Closed-loop testbed orchestrating entity resolution, bitemporal graph ingestion,
-        hypothesis prediction, due verification, and root-cause diagnostics.
+        hypothesis prediction, due verification, root-cause diagnostics, and feed telemetry.
     DE: Geschlossenes Testbed für Entitätsauflösung, bitemporale Graphenaufnahme,
-        Hypothesenprognose, Verifikation und Ursachenanalyse.
+        Hypothesenprognose, Verifikation, Ursachenanalyse und Feed-Telemetrie.
     """
 
     def __init__(
@@ -59,10 +64,21 @@ class MarketForecastPipeline:
             hypothesis_store=self.hypothesis_store,
             symbolic_rules=[sentiment_momentum_rule],
         )
+        self.loop_orchestrator = ClosedLoopOrchestrator(
+            graph=self.graph,
+            predictor=self.predictor,
+            evaluator=self.evaluator,
+            root_cause_analyzer=self.root_cause,
+        )
         self._ticker_to_canonical: Dict[str, str] = {}
+        self.last_diagnostics: List[FeedDiagnostic] = []
 
     @classmethod
-    def from_config_file(cls, config_path: Path | str, data_dir: Path | str = "data") -> "MarketForecastPipeline":
+    def from_config_file(
+        cls,
+        config_path: Path | str,
+        data_dir: Path | str = "data",
+    ) -> "MarketForecastPipeline":
         raw = json.loads(Path(config_path).read_text(encoding="utf-8"))
         items = [InstrumentConfig.model_validate(item) for item in raw.get("instruments", [])]
         horizon = int(raw.get("default_horizon_seconds", 3600))
@@ -136,23 +152,44 @@ class MarketForecastPipeline:
 
     async def collect_live_cycle(self) -> Dict[str, int]:
         """
-        EN: Executes a live collection cycle for quotes and news across all configured instruments.
-        DE: Führt einen Live-Erfassungszyklus für Kurse und Nachrichten über alle Instrumente aus.
+        EN: Executes a live collection cycle for quotes (with fallback) and news feeds.
+        DE: Führt einen Live-Erfassungszyklus für Kurse (inkl. Fallback) und News-Feeds aus.
         """
         quotes_ingested = 0
         news_ingested = 0
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+        diagnostics: List[FeedDiagnostic] = []
+
+        async with httpx.AsyncClient(
+            timeout=15.0,
+            follow_redirects=True,
+            headers=DEFAULT_HEADERS,
+        ) as client:
             for inst in self.instruments:
+                tick: Optional[QuoteTick] = None
                 if inst.quote_url:
-                    tick = await fetch_quote_tick(inst.ticker, inst.quote_url, client=client)
-                    if tick is not None:
-                        await self.ingest_quote(tick)
-                        quotes_ingested += 1
+                    tick, diag = await fetch_quote_tick_with_diag(inst.ticker, inst.quote_url, client=client)
+                    diagnostics.append(diag)
+                if tick is None and inst.fallback_quote_url:
+                    tick, fb_diag = await fetch_quote_tick_with_diag(
+                        inst.ticker, inst.fallback_quote_url, client=client
+                    )
+                    diagnostics.append(fb_diag)
+                if tick is not None:
+                    await self.ingest_quote(tick)
+                    quotes_ingested += 1
+
                 if inst.news_rss_url:
-                    events = await fetch_news_events(inst.news_rss_url, ticker=inst.ticker, client=client)
+                    events, n_diag = await fetch_news_events_with_diag(
+                        inst.news_rss_url,
+                        ticker=inst.ticker,
+                        client=client,
+                    )
+                    diagnostics.append(n_diag)
                     for ev in events:
                         await self.ingest_news(ev)
                         news_ingested += 1
+
+        self.last_diagnostics = diagnostics
         return {"quotes_ingested": quotes_ingested, "news_ingested": news_ingested}
 
     async def generate_hypotheses(
@@ -185,7 +222,35 @@ class MarketForecastPipeline:
                 created.append(hyp)
         return created
 
-    def verify_and_diagnose(self, reference_time: Optional[datetime] = None) -> Tuple[EvaluationSummary, List[HealingDirective]]:
+    async def run_closed_loop(
+        self,
+        horizon_seconds: Optional[int] = None,
+        reference_time: Optional[datetime] = None,
+        emit_new_hypotheses: bool = True,
+    ) -> ClosedLoopCycleResult:
+        """
+        EN: Executes a full PyCognition ClosedLoopOrchestrator cycle across tracked tickers.
+        DE: Führt einen vollständigen PyCognition-ClosedLoopOrchestrator-Zyklus aus.
+        """
+        h = horizon_seconds or self.default_horizon_seconds
+        ref = reference_time or datetime.now(timezone.utc)
+        news_ids = [
+            n.canonical_id for n in self.graph.list_nodes()
+            if "sentiment_score" in n.attributes
+        ]
+        target_ids = list(self._ticker_to_canonical.values())
+        return await self.loop_orchestrator.run_cycle(
+            target_canonical_ids=target_ids,
+            horizon_seconds=h,
+            related_canonical_ids=news_ids,
+            reference_time=ref,
+            emit_new_hypotheses=emit_new_hypotheses,
+        )
+
+    def verify_and_diagnose(
+        self,
+        reference_time: Optional[datetime] = None,
+    ) -> Tuple[EvaluationSummary, List[HealingDirective]]:
         """
         EN: Evaluates due hypotheses against actual graph observations and emits healing directives.
         DE: Prüft fällige Hypothesen gegen aktuelle Graphenwerte und erstellt Healing-Direktiven.
