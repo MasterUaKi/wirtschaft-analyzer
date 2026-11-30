@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/pipeline.py
-# Version: 0.2.9 | Release Date: 2026-11-30
+# Version: 0.3.0 | Release Date: 2026-11-30
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Closed-loop market pipeline with Stooq CSV and Yahoo Finance JSON fallback quote parsing.
-# DE: Geschlossene Markt-Pipeline mit Parsing von Stooq-CSV und Yahoo-Finance-JSON für Fallback-Kurse.
+# EN: Closed-loop market pipeline integrating DecisionJournalStore and MonthlyRetrospectiveAnalyzer.
+# DE: Geschlossene Markt-Pipeline mit Integration von DecisionJournalStore und MonthlyRetrospectiveAnalyzer.
 
 from __future__ import annotations
 
@@ -35,18 +35,20 @@ from wirtschaft_analyzer.feeds import (
     fetch_quote_tick_with_diag,
 )
 from wirtschaft_analyzer.healing import FeedSelfHealingService, parse_fallback_quote_payload
+from wirtschaft_analyzer.journal import DecisionJournalStore
 from wirtschaft_analyzer.models import FeedDiagnostic, InstrumentConfig, NewsEvent, QuoteTick
+from wirtschaft_analyzer.retrospective import MonthlyRetrospectiveAnalyzer, MonthlyRetrospectiveReport
 from wirtschaft_analyzer.rules import sentiment_momentum_rule
 
 
 class MarketForecastPipeline:
     """
     EN: Closed-loop testbed orchestrating entity resolution, bitemporal graph ingestion,
-        System 1/2 neuro-symbolic prediction, probability calibration, cached feed self-healing
-        with Stooq CSV / Yahoo JSON fallback parsing, due verification, and diagnostics.
+        System 1/2 neuro-symbolic prediction, probability calibration, cached feed self-healing,
+        decision journaling, due verification, root-cause diagnostics, and monthly retrospectives.
     DE: Geschlossenes Testbed für Entitätsauflösung, bitemporale Graphenaufnahme,
-        System-1/2-Prognose, Wahrscheinlichkeitskalibrierung, gecachten Feed-Self-Healing
-        inkl. Stooq-CSV/Yahoo-JSON-Parsing, Verifikation und Ursachenanalyse.
+        System-1/2-Prognose, Wahrscheinlichkeitskalibrierung, gecachten Feed-Self-Healing,
+        Entscheidungsjournal, Verifikation, Ursachenanalyse und monatliche Retrospektiven.
     """
 
     def __init__(
@@ -74,6 +76,11 @@ class MarketForecastPipeline:
             hypothesis_store=self.hypothesis_store,
             db_path=self.data_dir / "verification.db",
         )
+        self.journal = DecisionJournalStore(self.data_dir / "decision_journal.db")
+        self.retrospective = MonthlyRetrospectiveAnalyzer(
+            journal=self.journal,
+            reports_dir=self.data_dir / "retrospectives",
+        )
         self.calibrator = ProbabilityCalibrator(min_samples=3, learning_rate=0.35)
         self.root_cause = RootCauseAnalyzer()
         self.self_healing = FeedSelfHealingService() if enable_self_healing else None
@@ -95,6 +102,9 @@ class MarketForecastPipeline:
             root_cause_analyzer=self.root_cause,
         )
         self._ticker_to_canonical: Dict[str, str] = {}
+        self._canonical_to_ticker: Dict[str, str] = {}
+        self._latest_price_by_ticker: Dict[str, float] = {}
+        self._fallback_used_by_ticker: Dict[str, Dict[str, bool]] = {}
         self._cached_fallback_urls: Dict[Tuple[str, str], str] = {}
         self.last_diagnostics: List[FeedDiagnostic] = []
         self.last_healing_reports: List[Dict[str, Any]] = []
@@ -136,6 +146,66 @@ class MarketForecastPipeline:
         if calibrated.probability != hyp.probability:
             self.hypothesis_store.save(calibrated)
         return calibrated
+
+    def _mark_fallback_used(self, ticker: str, feed_kind: str) -> None:
+        entry = self._fallback_used_by_ticker.setdefault(ticker, {"quote": False, "news_rss": False})
+        entry[feed_kind] = True
+
+    def _log_hypothesis_decision(
+        self,
+        hyp: Hypothesis,
+        raw_prob: float,
+        report: CalibrationReport,
+        horizon_seconds: int,
+        decided_at: datetime,
+    ) -> None:
+        cid = str(getattr(hyp, "target_canonical_id", "") or "")
+        ticker = self._canonical_to_ticker.get(cid) or cid
+        meta = getattr(hyp, "metadata", None) or {}
+        src = str(meta.get("source") or getattr(hyp, "source", "") or "neuro_symbolic")
+        mode = "system2_semantic" if "semantic" in src.lower() or "deepseek" in src.lower() else "system1_symbolic"
+
+        baseline = float(
+            getattr(hyp, "baseline_value", None)
+            or meta.get("baseline_price")
+            or self._latest_price_by_ticker.get(ticker, 0.0)
+            or 0.0
+        )
+        direction_obj = getattr(hyp, "direction", "FLAT")
+        pred_dir = str(getattr(direction_obj, "value", direction_obj) or "FLAT").upper()
+        delta_pct = float(getattr(hyp, "predicted_delta_pct", 0.0) or 0.0)
+        cal_prob = float(getattr(hyp, "probability", raw_prob) or raw_prob)
+        bias_applied = float(getattr(report, "bias_offset", 0.0) or 0.0)
+        matched_hl = int(meta.get("target_matched_headlines") or meta.get("matched_headlines") or 0)
+        avg_sent = meta.get("avg_sentiment_score")
+        fb_flags = self._fallback_used_by_ticker.get(ticker, {})
+
+        self.journal.record_decision(
+            hypothesis_id=str(getattr(hyp, "hypothesis_id", "")),
+            ticker=ticker,
+            canonical_id=cid,
+            horizon_seconds=horizon_seconds,
+            decision_mode=mode,
+            model_or_rule_id=src,
+            baseline_price=baseline,
+            predicted_direction=pred_dir,
+            predicted_delta_pct=delta_pct,
+            raw_probability=raw_prob,
+            calibrated_probability=cal_prob,
+            calibration_bias_applied=bias_applied,
+            matched_headlines_count=matched_hl,
+            avg_sentiment_score=float(avg_sent) if avg_sent is not None else None,
+            used_fallback_quote=bool(fb_flags.get("quote", False)),
+            used_fallback_news=bool(fb_flags.get("news_rss", False)),
+            evidence_snapshot={
+                "source": src,
+                "metadata": meta,
+                "cached_fallback_urls": {
+                    f"{k[0]}:{k[1]}": v for k, v in self._cached_fallback_urls.items() if k[0] == ticker
+                },
+            },
+            decided_at=decided_at,
+        )
 
     def _get_cached_fallback(self, ticker: str, feed_kind: str) -> Optional[str]:
         """
@@ -249,6 +319,8 @@ class MarketForecastPipeline:
             attributes={"ticker": tick.ticker, "price": tick.price},
         )
         self._ticker_to_canonical[tick.ticker] = decision.canonical_id
+        self._canonical_to_ticker[decision.canonical_id] = tick.ticker
+        self._latest_price_by_ticker[tick.ticker] = float(tick.price)
         self.graph.ingest_observation(
             EntityObservation(
                 canonical_id=decision.canonical_id,
@@ -322,6 +394,7 @@ class MarketForecastPipeline:
             headers=DEFAULT_HEADERS,
         ) as client:
             for inst in self.instruments:
+                self._fallback_used_by_ticker[inst.ticker] = {"quote": False, "news_rss": False}
                 tick: Optional[QuoteTick] = None
                 primary_diag: Optional[FeedDiagnostic] = None
                 cached_quote_url = self._get_cached_fallback(inst.ticker, "quote") if self.enable_self_healing else None
@@ -332,6 +405,7 @@ class MarketForecastPipeline:
                     )
                     diagnostics.append(c_diag)
                     if tick is not None:
+                        self._mark_fallback_used(inst.ticker, "quote")
                         await self.ingest_quote(tick)
                         quotes_ingested += 1
                         cached_hits += 1
@@ -367,6 +441,7 @@ class MarketForecastPipeline:
                     )
                     diagnostics.append(fb_diag)
                     if tick is not None:
+                        self._mark_fallback_used(inst.ticker, "quote")
                         await self.ingest_quote(tick)
                         quotes_ingested += 1
 
@@ -377,6 +452,7 @@ class MarketForecastPipeline:
                         rtick, rdiag = await self._fetch_quote_with_fallback_parsers(inst.ticker, fb_url, client=client)
                         diagnostics.append(rdiag)
                         if rtick is not None:
+                            self._mark_fallback_used(inst.ticker, "quote")
                             await self.ingest_quote(rtick)
                             quotes_ingested += 1
                             healed_retries += 1
@@ -396,6 +472,7 @@ class MarketForecastPipeline:
                         )
                         diagnostics.append(cr_diag)
                         if cr_diag.ok and len(revents) > 0:
+                            self._mark_fallback_used(inst.ticker, "news_rss")
                             for rev in revents:
                                 await self.ingest_news(rev)
                                 news_ingested += 1
@@ -443,6 +520,7 @@ class MarketForecastPipeline:
                             if isinstance(rep, dict):
                                 rep["retried_items"] = len(revents)
                             if revents:
+                                self._mark_fallback_used(inst.ticker, "news_rss")
                                 healed_retries += 1
 
         self.last_diagnostics = diagnostics
@@ -460,10 +538,10 @@ class MarketForecastPipeline:
         reference_time: Optional[datetime] = None,
     ) -> List[Hypothesis]:
         """
-        EN: Generates and optionally calibrates forecasts for all tracked instruments.
-        DE: Erzeugt und kalibriert Prognosen für alle verfolgten Instrumente.
+        EN: Generates, calibrates, and journals forecasts for all tracked instruments.
+        DE: Erzeugt, kalibriert und protokolliert Prognosen für alle verfolgten Instrumente.
         """
-        h = horizon_seconds or self.default_horizon_seconds
+        h = int(horizon_seconds or self.default_horizon_seconds)
         ref = reference_time or datetime.now(timezone.utc)
         report = self.sync_calibration()
         created: List[Hypothesis] = []
@@ -482,7 +560,16 @@ class MarketForecastPipeline:
                 persist=True,
             )
             if hyp is not None:
-                created.append(self._apply_calibration_if_enabled(hyp, report))
+                raw_prob = float(getattr(hyp, "probability", 0.5) or 0.5)
+                final_hyp = self._apply_calibration_if_enabled(hyp, report)
+                self._log_hypothesis_decision(
+                    hyp=final_hyp,
+                    raw_prob=raw_prob,
+                    report=report,
+                    horizon_seconds=h,
+                    decided_at=ref,
+                )
+                created.append(final_hyp)
         return created
 
     async def run_closed_loop(
@@ -492,10 +579,10 @@ class MarketForecastPipeline:
         emit_new_hypotheses: bool = True,
     ) -> ClosedLoopCycleResult:
         """
-        EN: Executes a full PyCognition ClosedLoopOrchestrator cycle with probability calibration.
-        DE: Führt einen vollständigen PyCognition-ClosedLoopOrchestrator-Zyklus mit Kalibrierung aus.
+        EN: Executes a full PyCognition ClosedLoopOrchestrator cycle with probability calibration and journaling.
+        DE: Führt einen vollständigen PyCognition-ClosedLoopOrchestrator-Zyklus mit Kalibrierung und Journal aus.
         """
-        h = horizon_seconds or self.default_horizon_seconds
+        h = int(horizon_seconds or self.default_horizon_seconds)
         ref = reference_time or datetime.now(timezone.utc)
         report = self.sync_calibration()
         news_ids = [
@@ -511,10 +598,18 @@ class MarketForecastPipeline:
             emit_new_hypotheses=emit_new_hypotheses,
         )
         if result.generated_hypotheses:
-            calibrated_list = [
-                self._apply_calibration_if_enabled(h_item, report)
-                for h_item in result.generated_hypotheses
-            ]
+            calibrated_list: List[Hypothesis] = []
+            for h_item in result.generated_hypotheses:
+                raw_prob = float(getattr(h_item, "probability", 0.5) or 0.5)
+                cal_item = self._apply_calibration_if_enabled(h_item, report)
+                self._log_hypothesis_decision(
+                    hyp=cal_item,
+                    raw_prob=raw_prob,
+                    report=report,
+                    horizon_seconds=h,
+                    decided_at=ref,
+                )
+                calibrated_list.append(cal_item)
             result = result.model_copy(update={"generated_hypotheses": calibrated_list})
         return result
 
@@ -523,24 +618,59 @@ class MarketForecastPipeline:
         reference_time: Optional[datetime] = None,
     ) -> Tuple[EvaluationSummary, List[HealingDirective]]:
         """
-        EN: Evaluates due hypotheses against actual graph observations and emits healing directives.
-        DE: Prüft fällige Hypothesen gegen aktuelle Graphenwerte und erstellt Healing-Direktiven.
+        EN: Evaluates due hypotheses against actual graph observations, journals outcomes,
+            and emits root-cause healing directives.
+        DE: Prüft fällige Hypothesen gegen aktuelle Graphenwerte, protokolliert Ergebnisse
+            im Journal und erstellt Healing-Direktiven.
         """
         now = reference_time or datetime.now(timezone.utc)
         summary = self.evaluator.evaluate_due(reference_time=now)
         self.sync_calibration()
         directives: List[HealingDirective] = []
         for rec in summary.records:
-            hyp = self.hypothesis_store.get(rec.hypothesis_id)
-            node = self.graph.get_node(rec.target_canonical_id)
+            hyp_id = str(getattr(rec, "hypothesis_id", ""))
+            hyp = self.hypothesis_store.get(hyp_id) if hyp_id else None
+            cid = str(getattr(rec, "target_canonical_id", "") or (getattr(hyp, "target_canonical_id", "") if hyp else ""))
+            node = self.graph.get_node(cid) if cid else None
+            directive: Optional[HealingDirective] = None
             if hyp is not None:
-                directives.append(
-                    self.root_cause.diagnose(hypothesis=hyp, record=rec, node=node, reference_time=now)
+                directive = self.root_cause.diagnose(hypothesis=hyp, record=rec, node=node, reference_time=now)
+                directives.append(directive)
+
+            actual_px = getattr(rec, "actual_value", None)
+            if actual_px is None and node and isinstance(node.attributes, dict):
+                actual_px = node.attributes.get("price")
+            if actual_px is not None and hyp_id:
+                self.journal.record_outcome(
+                    hypothesis_id=hyp_id,
+                    actual_price=float(actual_px),
+                    actual_direction=str(getattr(rec, "actual_direction", "") or "") or None,
+                    actual_delta_pct=float(getattr(rec, "actual_delta_pct")) if getattr(rec, "actual_delta_pct", None) is not None else None,
+                    direction_correct=bool(getattr(rec, "direction_correct")) if getattr(rec, "direction_correct", None) is not None else None,
+                    brier_score=float(getattr(rec, "brier_score")) if getattr(rec, "brier_score", None) is not None else None,
+                    absolute_error=float(getattr(rec, "absolute_error")) if getattr(rec, "absolute_error", None) is not None else None,
+                    root_cause=str(getattr(directive, "cause", None) or getattr(rec, "root_cause", "NONE") or "NONE"),
+                    healing_action=str(getattr(directive, "action", None) or "NO_ACTION"),
+                    diagnostic_notes=str(getattr(directive, "notes", "") or "") or None,
+                    verified_at=now,
                 )
         return summary, directives
+
+    def run_monthly_retrospective(
+        self,
+        days: int = 30,
+        end_time: Optional[datetime] = None,
+        write_files: bool = True,
+    ) -> MonthlyRetrospectiveReport:
+        """
+        EN: Generates a monthly retrospective report from the decision journal and optionally saves JSON/MD files.
+        DE: Erstellt einen monatlichen Retrospektivbericht aus dem Entscheidungsjournal und speichert JSON/MD.
+        """
+        return self.retrospective.analyze_period(days=days, end_time=end_time, write_files=write_files)
 
     def close(self) -> None:
         self.graph.close()
         self.alias_store.close()
         self.hypothesis_store.close()
         self.evaluator.close()
+        self.journal.close()
