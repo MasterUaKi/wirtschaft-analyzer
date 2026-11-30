@@ -1,0 +1,18 @@
+# File: .gitignore
+# Version: 0.1.0 | Release Date: 2026-11-30
+# Author: Oleh Riabtsev (MasterUaKi)
+# Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
+
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.env
+data/*.db
+data/*.sqlite*
+data/*.json
