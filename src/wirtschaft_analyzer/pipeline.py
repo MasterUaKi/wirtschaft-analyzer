@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/pipeline.py
-# Version: 0.2.6 | Release Date: 2026-11-30
+# Version: 0.2.7 | Release Date: 2026-11-30
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Closed-loop market pipeline with immediate fallback retry on feed healing, semantic prediction, and calibration.
-# DE: Geschlossene Markt-Pipeline mit sofortigem Fallback-Retry bei Feed-Heilung, Semantik-Prognose und Kalibrierung.
+# EN: Closed-loop market pipeline caching verified fallback URLs per instrument and feed kind across collection cycles.
+# DE: Geschlossene Markt-Pipeline mit Caching geprüfter Fallback-URLs je Instrument und Feed-Typ über Zyklen hinweg.
 
 from __future__ import annotations
 
@@ -42,10 +42,10 @@ from wirtschaft_analyzer.rules import sentiment_momentum_rule
 class MarketForecastPipeline:
     """
     EN: Closed-loop testbed orchestrating entity resolution, bitemporal graph ingestion,
-        System 1/2 neuro-symbolic prediction, probability calibration, immediate feed self-healing retry,
+        System 1/2 neuro-symbolic prediction, probability calibration, cached feed self-healing,
         due verification, root-cause diagnostics, and feed telemetry.
     DE: Geschlossenes Testbed für Entitätsauflösung, bitemporale Graphenaufnahme,
-        System-1/2-Prognose, Wahrscheinlichkeitskalibrierung, sofortigen Feed-Selbstheilungs-Retry,
+        System-1/2-Prognose, Wahrscheinlichkeitskalibrierung, gecachten Feed-Self-Healing,
         Verifikation, Ursachenanalyse und Feed-Telemetrie.
     """
 
@@ -95,6 +95,7 @@ class MarketForecastPipeline:
             root_cause_analyzer=self.root_cause,
         )
         self._ticker_to_canonical: Dict[str, str] = {}
+        self._cached_fallback_urls: Dict[Tuple[str, str], str] = {}
         self.last_diagnostics: List[FeedDiagnostic] = []
         self.last_healing_reports: List[Dict[str, Any]] = []
 
@@ -136,6 +137,21 @@ class MarketForecastPipeline:
             self.hypothesis_store.save(calibrated)
         return calibrated
 
+    def _get_cached_fallback(self, ticker: str, feed_kind: str) -> Optional[str]:
+        """
+        EN: Returns cached verified fallback URL for (ticker, feed_kind) if available.
+        DE: Liefert die gecachte geprüfte Fallback-URL für (ticker, feed_kind), falls vorhanden.
+        """
+        return self._cached_fallback_urls.get((ticker, feed_kind))
+
+    def _cache_fallback(self, ticker: str, feed_kind: str, fallback_url: str) -> None:
+        """
+        EN: Stores a verified working fallback URL for subsequent collection cycles.
+        DE: Speichert eine geprüfte funktionierende Fallback-URL für nachfolgende Zyklen.
+        """
+        if fallback_url:
+            self._cached_fallback_urls[(ticker, feed_kind)] = fallback_url
+
     async def _heal_failed_feed(
         self,
         inst: InstrumentConfig,
@@ -158,6 +174,9 @@ class MarketForecastPipeline:
                 diagnostic=diag,
                 client=client,
             )
+            fb_url = res.get("fallback_url") if isinstance(res, dict) else None
+            if isinstance(fb_url, str) and fb_url:
+                self._cache_fallback(inst.ticker, kind, fb_url)
             report_entry: Dict[str, Any] = {
                 "ticker": inst.ticker,
                 "feed_kind": kind,
@@ -165,6 +184,7 @@ class MarketForecastPipeline:
                 "error": diag.error,
                 "result": res,
                 "retried_items": 0,
+                "used_cache": False,
             }
             self.last_healing_reports.append(report_entry)
             return report_entry
@@ -176,6 +196,7 @@ class MarketForecastPipeline:
                 "error": diag.error,
                 "healing_exception": str(exc),
                 "retried_items": 0,
+                "used_cache": False,
             }
             self.last_healing_reports.append(err_entry)
             return err_entry
@@ -248,14 +269,15 @@ class MarketForecastPipeline:
 
     async def collect_live_cycle(self) -> Dict[str, int]:
         """
-        EN: Executes a live collection cycle for quotes and news feeds, immediately retrying
-            any healed fallback_url within the same cycle.
-        DE: Führt einen Live-Erfassungszyklus für Kurse und News-Feeds aus und wiederholt
-            den Abruf sofort über eine gefundene fallback_url im selben Zyklus.
+        EN: Executes a live collection cycle for quotes and news feeds, preferring cached
+            fallback URLs when previously healed and immediately retrying newly healed feeds.
+        DE: Führt einen Live-Erfassungszyklus für Kurse und News-Feeds aus, nutzt gecachte
+            Fallback-URLs vorrangig und wiederholt neu geheilte Feeds sofort im selben Zyklus.
         """
         quotes_ingested = 0
         news_ingested = 0
         healed_retries = 0
+        cached_hits = 0
         diagnostics: List[FeedDiagnostic] = []
         self.last_healing_reports = []
 
@@ -267,7 +289,19 @@ class MarketForecastPipeline:
             for inst in self.instruments:
                 tick: Optional[QuoteTick] = None
                 primary_diag: Optional[FeedDiagnostic] = None
-                if inst.quote_url:
+                cached_quote_url = self._get_cached_fallback(inst.ticker, "quote") if self.enable_self_healing else None
+
+                if cached_quote_url:
+                    tick, c_diag = await fetch_quote_tick_with_diag(inst.ticker, cached_quote_url, client=client)
+                    diagnostics.append(c_diag)
+                    if tick is not None:
+                        await self.ingest_quote(tick)
+                        quotes_ingested += 1
+                        cached_hits += 1
+                    else:
+                        self._cached_fallback_urls.pop((inst.ticker, "quote"), None)
+
+                if tick is None and inst.quote_url:
                     tick, primary_diag = await fetch_quote_tick_with_diag(inst.ticker, inst.quote_url, client=client)
                     diagnostics.append(primary_diag)
                 if tick is None and inst.fallback_quote_url:
@@ -291,6 +325,39 @@ class MarketForecastPipeline:
                             rep["retried_items"] = 1
 
                 if inst.news_rss_url:
+                    cached_rss_url = (
+                        self._get_cached_fallback(inst.ticker, "news_rss") if self.enable_self_healing else None
+                    )
+                    if cached_rss_url:
+                        revents, cr_diag = await fetch_news_events_with_diag(
+                            cached_rss_url,
+                            ticker=inst.ticker,
+                            client=client,
+                        )
+                        diagnostics.append(cr_diag)
+                        if cr_diag.ok and len(revents) > 0:
+                            for rev in revents:
+                                await self.ingest_news(rev)
+                                news_ingested += 1
+                            cached_hits += 1
+                            self.last_healing_reports.append(
+                                {
+                                    "ticker": inst.ticker,
+                                    "feed_kind": "news_rss",
+                                    "url": cached_rss_url,
+                                    "error": None,
+                                    "result": {
+                                        "healed": True,
+                                        "strategy": "cached_fallback_endpoint",
+                                        "fallback_url": cached_rss_url,
+                                    },
+                                    "retried_items": len(revents),
+                                    "used_cache": True,
+                                }
+                            )
+                            continue
+                        self._cached_fallback_urls.pop((inst.ticker, "news_rss"), None)
+
                     events, n_diag = await fetch_news_events_with_diag(
                         inst.news_rss_url,
                         ticker=inst.ticker,
@@ -324,6 +391,7 @@ class MarketForecastPipeline:
             "news_ingested": news_ingested,
             "healing_attempts": len(self.last_healing_reports),
             "healed_retries": healed_retries,
+            "cached_hits": cached_hits,
         }
 
     async def generate_hypotheses(
