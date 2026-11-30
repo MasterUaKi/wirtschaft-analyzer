@@ -18,3 +18,4 @@ data/*.sqlite*
 data/*.json
 .env.*
 *.env
+data/
