@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/pipeline.py
-# Version: 0.2.7 | Release Date: 2026-11-30
+# Version: 0.2.9 | Release Date: 2026-11-30
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Closed-loop market pipeline caching verified fallback URLs per instrument and feed kind across collection cycles.
-# DE: Geschlossene Markt-Pipeline mit Caching geprüfter Fallback-URLs je Instrument und Feed-Typ über Zyklen hinweg.
+# EN: Closed-loop market pipeline with Stooq CSV and Yahoo Finance JSON fallback quote parsing.
+# DE: Geschlossene Markt-Pipeline mit Parsing von Stooq-CSV und Yahoo-Finance-JSON für Fallback-Kurse.
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from wirtschaft_analyzer.feeds import (
     fetch_news_events_with_diag,
     fetch_quote_tick_with_diag,
 )
-from wirtschaft_analyzer.healing import FeedSelfHealingService
+from wirtschaft_analyzer.healing import FeedSelfHealingService, parse_fallback_quote_payload
 from wirtschaft_analyzer.models import FeedDiagnostic, InstrumentConfig, NewsEvent, QuoteTick
 from wirtschaft_analyzer.rules import sentiment_momentum_rule
 
@@ -42,11 +42,11 @@ from wirtschaft_analyzer.rules import sentiment_momentum_rule
 class MarketForecastPipeline:
     """
     EN: Closed-loop testbed orchestrating entity resolution, bitemporal graph ingestion,
-        System 1/2 neuro-symbolic prediction, probability calibration, cached feed self-healing,
-        due verification, root-cause diagnostics, and feed telemetry.
+        System 1/2 neuro-symbolic prediction, probability calibration, cached feed self-healing
+        with Stooq CSV / Yahoo JSON fallback parsing, due verification, and diagnostics.
     DE: Geschlossenes Testbed für Entitätsauflösung, bitemporale Graphenaufnahme,
-        System-1/2-Prognose, Wahrscheinlichkeitskalibrierung, gecachten Feed-Self-Healing,
-        Verifikation, Ursachenanalyse und Feed-Telemetrie.
+        System-1/2-Prognose, Wahrscheinlichkeitskalibrierung, gecachten Feed-Self-Healing
+        inkl. Stooq-CSV/Yahoo-JSON-Parsing, Verifikation und Ursachenanalyse.
     """
 
     def __init__(
@@ -151,6 +151,41 @@ class MarketForecastPipeline:
         """
         if fallback_url:
             self._cached_fallback_urls[(ticker, feed_kind)] = fallback_url
+
+    async def _fetch_quote_with_fallback_parsers(
+        self,
+        ticker: str,
+        url: str,
+        client: httpx.AsyncClient,
+    ) -> Tuple[Optional[QuoteTick], FeedDiagnostic]:
+        """
+        EN: Fetches a quote via fetch_quote_tick_with_diag and falls back to Stooq CSV or
+            Yahoo Finance chart JSON parsing when needed.
+        DE: Ruft einen Kurs über fetch_quote_tick_with_diag ab und nutzt bei Bedarf
+            Stooq-CSV- oder Yahoo-Finance-JSON-Parsing.
+        """
+        tick, diag = await fetch_quote_tick_with_diag(ticker, url, client=client)
+        if tick is not None:
+            return tick, diag
+        try:
+            resp = await client.get(url)
+            if 200 <= resp.status_code < 300:
+                parsed = parse_fallback_quote_payload(ticker=ticker, url=url, text=resp.text)
+                if parsed is not None:
+                    now = datetime.now(timezone.utc)
+                    ok_diag = FeedDiagnostic(
+                        ticker=ticker,
+                        feed_kind="quote",
+                        source_id=parsed.source_id,
+                        url=url,
+                        ok=True,
+                        status_code=resp.status_code,
+                        fetched_at=now,
+                    )
+                    return parsed, ok_diag
+        except Exception:
+            pass
+        return None, diag
 
     async def _heal_failed_feed(
         self,
@@ -270,9 +305,9 @@ class MarketForecastPipeline:
     async def collect_live_cycle(self) -> Dict[str, int]:
         """
         EN: Executes a live collection cycle for quotes and news feeds, preferring cached
-            fallback URLs when previously healed and immediately retrying newly healed feeds.
+            fallback URLs and parsing Stooq CSV / Yahoo Finance JSON quote fallbacks.
         DE: Führt einen Live-Erfassungszyklus für Kurse und News-Feeds aus, nutzt gecachte
-            Fallback-URLs vorrangig und wiederholt neu geheilte Feeds sofort im selben Zyklus.
+            Fallback-URLs vorrangig und parst Stooq-CSV / Yahoo-JSON für Kurs-Fallbacks.
         """
         quotes_ingested = 0
         news_ingested = 0
@@ -292,37 +327,62 @@ class MarketForecastPipeline:
                 cached_quote_url = self._get_cached_fallback(inst.ticker, "quote") if self.enable_self_healing else None
 
                 if cached_quote_url:
-                    tick, c_diag = await fetch_quote_tick_with_diag(inst.ticker, cached_quote_url, client=client)
+                    tick, c_diag = await self._fetch_quote_with_fallback_parsers(
+                        inst.ticker, cached_quote_url, client=client
+                    )
                     diagnostics.append(c_diag)
                     if tick is not None:
                         await self.ingest_quote(tick)
                         quotes_ingested += 1
                         cached_hits += 1
+                        self.last_healing_reports.append(
+                            {
+                                "ticker": inst.ticker,
+                                "feed_kind": "quote",
+                                "url": cached_quote_url,
+                                "error": None,
+                                "result": {
+                                    "healed": True,
+                                    "strategy": "cached_fallback_endpoint",
+                                    "fallback_url": cached_quote_url,
+                                    "price": tick.price,
+                                },
+                                "retried_items": 1,
+                                "used_cache": True,
+                            }
+                        )
                     else:
                         self._cached_fallback_urls.pop((inst.ticker, "quote"), None)
 
                 if tick is None and inst.quote_url:
                     tick, primary_diag = await fetch_quote_tick_with_diag(inst.ticker, inst.quote_url, client=client)
                     diagnostics.append(primary_diag)
+                    if tick is not None:
+                        await self.ingest_quote(tick)
+                        quotes_ingested += 1
+
                 if tick is None and inst.fallback_quote_url:
-                    tick, fb_diag = await fetch_quote_tick_with_diag(
+                    tick, fb_diag = await self._fetch_quote_with_fallback_parsers(
                         inst.ticker, inst.fallback_quote_url, client=client
                     )
                     diagnostics.append(fb_diag)
-                if tick is not None:
-                    await self.ingest_quote(tick)
-                    quotes_ingested += 1
-                elif inst.quote_url and primary_diag is not None and not primary_diag.ok:
+                    if tick is not None:
+                        await self.ingest_quote(tick)
+                        quotes_ingested += 1
+
+                if tick is None and inst.quote_url and primary_diag is not None and not primary_diag.ok:
                     rep = await self._heal_failed_feed(inst, "quote", inst.quote_url, primary_diag, client=client)
                     fb_url = (rep or {}).get("result", {}).get("fallback_url") if isinstance(rep, dict) else None
                     if fb_url:
-                        rtick, rdiag = await fetch_quote_tick_with_diag(inst.ticker, fb_url, client=client)
+                        rtick, rdiag = await self._fetch_quote_with_fallback_parsers(inst.ticker, fb_url, client=client)
                         diagnostics.append(rdiag)
                         if rtick is not None:
                             await self.ingest_quote(rtick)
                             quotes_ingested += 1
                             healed_retries += 1
-                            rep["retried_items"] = 1
+                            if isinstance(rep, dict):
+                                rep["retried_items"] = 1
+                                rep["parsed_price"] = rtick.price
 
                 if inst.news_rss_url:
                     cached_rss_url = (
