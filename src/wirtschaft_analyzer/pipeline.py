@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/pipeline.py
-# Version: 0.2.5 | Release Date: 2026-11-30
+# Version: 0.2.6 | Release Date: 2026-11-30
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Closed-loop market pipeline integrating PyCognition ClosedLoopOrchestrator, DeepSeekSemanticPredictor, ProbabilityCalibrator, and FeedSelfHealingService.
-# DE: Geschlossene Markt-Pipeline mit PyCognition ClosedLoopOrchestrator, DeepSeekSemanticPredictor, ProbabilityCalibrator und FeedSelfHealingService.
+# EN: Closed-loop market pipeline with immediate fallback retry on feed healing, semantic prediction, and calibration.
+# DE: Geschlossene Markt-Pipeline mit sofortigem Fallback-Retry bei Feed-Heilung, Semantik-Prognose und Kalibrierung.
 
 from __future__ import annotations
 
@@ -42,10 +42,10 @@ from wirtschaft_analyzer.rules import sentiment_momentum_rule
 class MarketForecastPipeline:
     """
     EN: Closed-loop testbed orchestrating entity resolution, bitemporal graph ingestion,
-        System 1/2 neuro-symbolic prediction, probability calibration, feed self-healing,
+        System 1/2 neuro-symbolic prediction, probability calibration, immediate feed self-healing retry,
         due verification, root-cause diagnostics, and feed telemetry.
     DE: Geschlossenes Testbed für Entitätsauflösung, bitemporale Graphenaufnahme,
-        System-1/2-Prognose, Wahrscheinlichkeitskalibrierung, Feed-Selbstheilung,
+        System-1/2-Prognose, Wahrscheinlichkeitskalibrierung, sofortigen Feed-Selbstheilungs-Retry,
         Verifikation, Ursachenanalyse und Feed-Telemetrie.
     """
 
@@ -142,6 +142,7 @@ class MarketForecastPipeline:
         kind: str,
         url: str,
         diag: FeedDiagnostic,
+        client: Optional[httpx.AsyncClient] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         EN: Triggers FeedSelfHealingService when a quote or news RSS feed fails or yields no items.
@@ -150,33 +151,20 @@ class MarketForecastPipeline:
         if not self.enable_self_healing or self.self_healing is None:
             return None
         try:
-            if hasattr(self.self_healing, "heal_feed"):
-                res = await self.self_healing.heal_feed(
-                    ticker=inst.ticker,
-                    feed_kind=kind,
-                    url=url,
-                    diagnostic=diag,
-                )
-            elif hasattr(self.self_healing, "heal_rss_feed") and kind == "news_rss":
-                res = await self.self_healing.heal_rss_feed(
-                    ticker=inst.ticker,
-                    rss_url=url,
-                    diagnostic=diag,
-                )
-            elif hasattr(self.self_healing, "heal_quote_feed") and kind == "quote":
-                res = await self.self_healing.heal_quote_feed(
-                    ticker=inst.ticker,
-                    quote_url=url,
-                    diagnostic=diag,
-                )
-            else:
-                res = {"status": "unsupported_heal_signature"}
+            res = await self.self_healing.heal_feed(
+                ticker=inst.ticker,
+                feed_kind=kind,
+                url=url,
+                diagnostic=diag,
+                client=client,
+            )
             report_entry: Dict[str, Any] = {
                 "ticker": inst.ticker,
                 "feed_kind": kind,
                 "url": url,
                 "error": diag.error,
                 "result": res,
+                "retried_items": 0,
             }
             self.last_healing_reports.append(report_entry)
             return report_entry
@@ -187,6 +175,7 @@ class MarketForecastPipeline:
                 "url": url,
                 "error": diag.error,
                 "healing_exception": str(exc),
+                "retried_items": 0,
             }
             self.last_healing_reports.append(err_entry)
             return err_entry
@@ -259,13 +248,14 @@ class MarketForecastPipeline:
 
     async def collect_live_cycle(self) -> Dict[str, int]:
         """
-        EN: Executes a live collection cycle for quotes (with fallback) and news feeds,
-            invoking FeedSelfHealingService automatically on feed failures.
-        DE: Führt einen Live-Erfassungszyklus für Kurse (inkl. Fallback) und News-Feeds aus
-            und ruft bei Feed-Fehlern automatisch FeedSelfHealingService auf.
+        EN: Executes a live collection cycle for quotes and news feeds, immediately retrying
+            any healed fallback_url within the same cycle.
+        DE: Führt einen Live-Erfassungszyklus für Kurse und News-Feeds aus und wiederholt
+            den Abruf sofort über eine gefundene fallback_url im selben Zyklus.
         """
         quotes_ingested = 0
         news_ingested = 0
+        healed_retries = 0
         diagnostics: List[FeedDiagnostic] = []
         self.last_healing_reports = []
 
@@ -289,7 +279,16 @@ class MarketForecastPipeline:
                     await self.ingest_quote(tick)
                     quotes_ingested += 1
                 elif inst.quote_url and primary_diag is not None and not primary_diag.ok:
-                    await self._heal_failed_feed(inst, "quote", inst.quote_url, primary_diag)
+                    rep = await self._heal_failed_feed(inst, "quote", inst.quote_url, primary_diag, client=client)
+                    fb_url = (rep or {}).get("result", {}).get("fallback_url") if isinstance(rep, dict) else None
+                    if fb_url:
+                        rtick, rdiag = await fetch_quote_tick_with_diag(inst.ticker, fb_url, client=client)
+                        diagnostics.append(rdiag)
+                        if rtick is not None:
+                            await self.ingest_quote(rtick)
+                            quotes_ingested += 1
+                            healed_retries += 1
+                            rep["retried_items"] = 1
 
                 if inst.news_rss_url:
                     events, n_diag = await fetch_news_events_with_diag(
@@ -302,13 +301,29 @@ class MarketForecastPipeline:
                         await self.ingest_news(ev)
                         news_ingested += 1
                     if not n_diag.ok or len(events) == 0:
-                        await self._heal_failed_feed(inst, "news_rss", inst.news_rss_url, n_diag)
+                        rep = await self._heal_failed_feed(inst, "news_rss", inst.news_rss_url, n_diag, client=client)
+                        fb_url = (rep or {}).get("result", {}).get("fallback_url") if isinstance(rep, dict) else None
+                        if fb_url:
+                            revents, rdiag = await fetch_news_events_with_diag(
+                                fb_url,
+                                ticker=inst.ticker,
+                                client=client,
+                            )
+                            diagnostics.append(rdiag)
+                            for rev in revents:
+                                await self.ingest_news(rev)
+                                news_ingested += 1
+                            if isinstance(rep, dict):
+                                rep["retried_items"] = len(revents)
+                            if revents:
+                                healed_retries += 1
 
         self.last_diagnostics = diagnostics
         return {
             "quotes_ingested": quotes_ingested,
             "news_ingested": news_ingested,
             "healing_attempts": len(self.last_healing_reports),
+            "healed_retries": healed_retries,
         }
 
     async def generate_hypotheses(

@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/healing.py
-# Version: 0.2.5 | Release Date: 2026-11-30
+# Version: 0.2.6 | Release Date: 2026-11-30
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Self-healing service for market quote and news RSS feeds when primary endpoints fail or return empty data.
-# DE: Selbstheilungsdienst für Kurs- und News-RSS-Feeds bei Ausfällen oder leeren Antworten primärer Endpunkte.
+# EN: Self-healing service for market quote and news RSS feeds with candidate fallback resolution for immediate retry.
+# DE: Selbstheilungsdienst für Kurs- und News-RSS-Feeds mit Ermittlung funktionierender Fallback-URLs zur sofortigen Wiederholung.
 
 from __future__ import annotations
 
@@ -17,8 +17,8 @@ from wirtschaft_analyzer.models import FeedDiagnostic
 
 class FeedSelfHealingService:
     """
-    EN: Probes candidate fallback endpoints and records healing actions when a feed fails.
-    DE: Prüft alternative Fallback-Endpunkte und protokolliert Heilungsaktionen bei Feed-Fehlern.
+    EN: Probes candidate fallback endpoints and returns a verified fallback_url when reachable.
+    DE: Prüft alternative Fallback-Endpunkte und liefert bei Erreichbarkeit eine geprüfte fallback_url.
     """
 
     def __init__(self, timeout_sec: float = 10.0) -> None:
@@ -79,6 +79,7 @@ class FeedSelfHealingService:
         return {
             "healed": False,
             "strategy": "no_reachable_fallback",
+            "fallback_url": None,
             "tried_candidates": candidates,
             "original_error": diagnostic.error,
         }
