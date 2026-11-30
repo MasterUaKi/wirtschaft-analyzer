@@ -311,4 +311,18 @@ class MarketForecastPipeline:
         now = reference_time or datetime.now(timezone.utc)
         summary = self.evaluator.evaluate_due(reference_time=now)
         self.sync_calibration()
-        directives: List[HealingDirective] =
+        directives: List[HealingDirective] = []
+        for rec in summary.records:
+            hyp = self.hypothesis_store.get(rec.hypothesis_id)
+            node = self.graph.get_node(rec.target_canonical_id)
+            if hyp is not None:
+                directives.append(
+                    self.root_cause.diagnose(hypothesis=hyp, record=rec, node=node, reference_time=now)
+                )
+        return summary, directives
+
+    def close(self) -> None:
+        self.graph.close()
+        self.alias_store.close()
+        self.hypothesis_store.close()
+        self.evaluator.close()
