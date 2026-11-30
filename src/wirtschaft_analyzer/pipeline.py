@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/pipeline.py
-# Version: 0.2.1 | Release Date: 2026-11-30
+# Version: 0.2.3 | Release Date: 2026-11-30
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Closed-loop market pipeline integrating PyCognition ClosedLoopOrchestrator and feed diagnostics.
-# DE: Geschlossene Markt-Pipeline mit PyCognition ClosedLoopOrchestrator und Feed-Diagnose.
+# EN: Closed-loop market pipeline integrating PyCognition ClosedLoopOrchestrator, DeepSeekSemanticPredictor, and feed diagnostics.
+# DE: Geschlossene Markt-Pipeline mit PyCognition ClosedLoopOrchestrator, DeepSeekSemanticPredictor und Feed-Diagnose.
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import httpx
 
+from pycognition.prediction import DeepSeekSemanticPredictor
 from pycognition.prediction.hypothesis import Hypothesis, HypothesisStore
 from pycognition.prediction.predictor import NeuroSymbolicPredictor
 from pycognition.temporal.graph import EntityObservation, TemporalEventGraph
@@ -33,9 +34,9 @@ from wirtschaft_analyzer.rules import sentiment_momentum_rule
 class MarketForecastPipeline:
     """
     EN: Closed-loop testbed orchestrating entity resolution, bitemporal graph ingestion,
-        hypothesis prediction, due verification, root-cause diagnostics, and feed telemetry.
+        System 1/2 neuro-symbolic prediction, due verification, root-cause diagnostics, and feed telemetry.
     DE: Geschlossenes Testbed für Entitätsauflösung, bitemporale Graphenaufnahme,
-        Hypothesenprognose, Verifikation, Ursachenanalyse und Feed-Telemetrie.
+        System-1/2-Prognose, Verifikation, Ursachenanalyse und Feed-Telemetrie.
     """
 
     def __init__(
@@ -43,6 +44,7 @@ class MarketForecastPipeline:
         instruments: List[InstrumentConfig],
         data_dir: Path | str = "data",
         default_horizon_seconds: int = 3600,
+        enable_semantic_predictor: bool = True,
     ) -> None:
         self.instruments = instruments
         self.data_dir = Path(data_dir)
@@ -59,10 +61,16 @@ class MarketForecastPipeline:
             db_path=self.data_dir / "verification.db",
         )
         self.root_cause = RootCauseAnalyzer()
+        self.semantic_predictor = DeepSeekSemanticPredictor() if enable_semantic_predictor else None
         self.predictor = NeuroSymbolicPredictor(
             graph=self.graph,
             hypothesis_store=self.hypothesis_store,
             symbolic_rules=[sentiment_momentum_rule],
+            semantic_forecaster=(
+                self.semantic_predictor.predict_semantic
+                if self.semantic_predictor and self.semantic_predictor.api_key
+                else None
+            ),
         )
         self.loop_orchestrator = ClosedLoopOrchestrator(
             graph=self.graph,
@@ -78,11 +86,17 @@ class MarketForecastPipeline:
         cls,
         config_path: Path | str,
         data_dir: Path | str = "data",
+        enable_semantic_predictor: bool = True,
     ) -> "MarketForecastPipeline":
         raw = json.loads(Path(config_path).read_text(encoding="utf-8"))
         items = [InstrumentConfig.model_validate(item) for item in raw.get("instruments", [])]
         horizon = int(raw.get("default_horizon_seconds", 3600))
-        return cls(instruments=items, data_dir=data_dir, default_horizon_seconds=horizon)
+        return cls(
+            instruments=items,
+            data_dir=data_dir,
+            default_horizon_seconds=horizon,
+            enable_semantic_predictor=enable_semantic_predictor,
+        )
 
     async def ingest_quote(self, tick: QuoteTick) -> str:
         """
