@@ -1,14 +1,16 @@
 # File: src/wirtschaft_analyzer/pipeline.py
-# Version: 0.1.0 | Release Date: 2026-11-30
+# Version: 0.1.1 | Release Date: 2026-11-30
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
+# EN: Closed-loop market forecast pipeline integrating PyCognition temporal, prediction, and verification layers.
+# DE: Geschlossene Marktprognose-Pipeline mit PyCognition (Temporal-, Prediction- und Verification-Schicht).
 
 from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 import httpx
 
 from pycognition.prediction.hypothesis import Hypothesis, HypothesisStore
@@ -25,11 +27,10 @@ from wirtschaft_analyzer.rules import sentiment_momentum_rule
 
 class MarketForecastPipeline:
     """
-    Замкнутый контур тестирования PyCognition на котировках и новостях:
-    1. Разрешение сущностей (NeuroSymbolicEntityResolver + AliasMemoryStore).
-    2. Загрузка котировок и новостей в TemporalEventGraph.
-    3. Генерация проверяемых гипотез (NeuroSymbolicPredictor).
-    4. Сверка созревших гипотез и диагностика причин расхождений (HypothesisEvaluator + RootCauseAnalyzer).
+    EN: Closed-loop testbed orchestrating entity resolution, bitemporal graph ingestion,
+        hypothesis prediction, due verification, and root-cause diagnostics.
+    DE: Geschlossenes Testbed für Entitätsauflösung, bitemporale Graphenaufnahme,
+        Hypothesenprognose, Verifikation und Ursachenanalyse.
     """
 
     def __init__(
@@ -68,7 +69,10 @@ class MarketForecastPipeline:
         return cls(instruments=items, data_dir=data_dir, default_horizon_seconds=horizon)
 
     async def ingest_quote(self, tick: QuoteTick) -> str:
-        """Разрешает тикер в канонический узел графа и записывает котировку."""
+        """
+        EN: Resolves a ticker into the graph and ingests a quote observation.
+        DE: Löst einen Ticker im Graphen auf und speichert eine Kursbeobachtung.
+        """
         decision = await self.resolver.resolve_async(
             title=tick.ticker,
             source_id=tick.source_id,
@@ -98,7 +102,10 @@ class MarketForecastPipeline:
         return decision.canonical_id
 
     async def ingest_news(self, event: NewsEvent) -> str:
-        """Разрешает новостное событие в узел графа и фиксирует сентимент."""
+        """
+        EN: Resolves a news headline into the graph and records its sentiment score.
+        DE: Löst eine Schlagzeile im Graphen auf und erfasst ihren Sentiment-Wert.
+        """
         decision = await self.resolver.resolve_async(
             title=event.headline,
             source_id=event.source_id,
@@ -128,7 +135,10 @@ class MarketForecastPipeline:
         return decision.canonical_id
 
     async def collect_live_cycle(self) -> Dict[str, int]:
-        """Выполняет живой проход сбора котировок и новостей по всем инструментам."""
+        """
+        EN: Executes a live collection cycle for quotes and news across all configured instruments.
+        DE: Führt einen Live-Erfassungszyklus für Kurse und Nachrichten über alle Instrumente aus.
+        """
         quotes_ingested = 0
         news_ingested = 0
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
@@ -150,7 +160,10 @@ class MarketForecastPipeline:
         horizon_seconds: Optional[int] = None,
         reference_time: Optional[datetime] = None,
     ) -> List[Hypothesis]:
-        """Генерирует гипотезы для всех известных инструментов на заданный горизонт."""
+        """
+        EN: Generates forecasts for all tracked instruments over the specified horizon.
+        DE: Erzeugt Prognosen für alle verfolgten Instrumente über den angegebenen Horizont.
+        """
         h = horizon_seconds or self.default_horizon_seconds
         ref = reference_time or datetime.now(timezone.utc)
         created: List[Hypothesis] = []
@@ -160,7 +173,7 @@ class MarketForecastPipeline:
             if "sentiment_score" in n.attributes
         ]
 
-        for ticker, cid in self._ticker_to_canonical.items():
+        for _, cid in self._ticker_to_canonical.items():
             hyp = await self.predictor.predict(
                 target_canonical_id=cid,
                 horizon_seconds=h,
@@ -172,8 +185,11 @@ class MarketForecastPipeline:
                 created.append(hyp)
         return created
 
-    def verify_and_diagnose(self, reference_time: Optional[datetime] = None) -> tuple[EvaluationSummary, List[HealingDirective]]:
-        """Проверяет созревшие гипотезы и формирует директивы самовосстановления."""
+    def verify_and_diagnose(self, reference_time: Optional[datetime] = None) -> Tuple[EvaluationSummary, List[HealingDirective]]:
+        """
+        EN: Evaluates due hypotheses against actual graph observations and emits healing directives.
+        DE: Prüft fällige Hypothesen gegen aktuelle Graphenwerte und erstellt Healing-Direktiven.
+        """
         now = reference_time or datetime.now(timezone.utc)
         summary = self.evaluator.evaluate_due(reference_time=now)
         directives: List[HealingDirective] = []

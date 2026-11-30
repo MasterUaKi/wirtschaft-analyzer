@@ -1,7 +1,9 @@
 # File: src/wirtschaft_analyzer/models.py
-# Version: 0.1.0 | Release Date: 2026-11-30
+# Version: 0.1.1 | Release Date: 2026-11-30
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
+# EN: Domain data models for tracked instruments, market ticks, and news events.
+# DE: Domänen-Datenmodelle für beobachtete Instrumente, Kursticker und Nachrichtenereignisse.
 
 from __future__ import annotations
 
@@ -11,7 +13,10 @@ from pydantic import BaseModel, Field
 
 
 class InstrumentConfig(BaseModel):
-    """Конфигурация отслеживаемого финансового инструмента и его потоков данных."""
+    """
+    EN: Configuration of a monitored financial instrument and its data feeds.
+    DE: Konfiguration eines beobachteten Finanzinstruments und seiner Datenquellen.
+    """
     ticker: str
     canonical_name: str
     aliases: List[str] = Field(default_factory=list)
@@ -20,7 +25,10 @@ class InstrumentConfig(BaseModel):
 
 
 class QuoteTick(BaseModel):
-    """Наблюдение котировки инструмента с битемпоральными метками."""
+    """
+    EN: Bitemporal market quote observation for a financial instrument.
+    DE: Bitemporale Kursbeobachtung für ein Finanzinstrument.
+    """
     ticker: str
     source_id: str
     raw_uri: str
@@ -34,7 +42,10 @@ class QuoteTick(BaseModel):
 
 
 class NewsEvent(BaseModel):
-    """Новостное событие, связанное с рынком или конкретным инструментом."""
+    """
+    EN: Market or instrument-linked news headline event with bitemporal timestamps.
+    DE: Markt- oder instrumentbezogenes Nachrichtenereignis mit bitemporalen Zeitstempeln.
+    """
     headline: str
     source_id: str
     raw_uri: str

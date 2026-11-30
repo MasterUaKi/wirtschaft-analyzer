@@ -1,11 +1,13 @@
 # File: src/wirtschaft_analyzer/rules.py
-# Version: 0.1.0 | Release Date: 2026-11-30
+# Version: 0.1.1 | Release Date: 2026-11-30
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
+# EN: System 1 symbolic forecasting rules over bitemporal graph context.
+# DE: Symbolische System-1-Prognoseregeln über den bitemporalen Ereignisgraphen.
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import List, Optional
 
 from pycognition.prediction.hypothesis import Hypothesis, PredictionDirection
 from pycognition.prediction.predictor import PredictionContext
@@ -13,8 +15,8 @@ from pycognition.prediction.predictor import PredictionContext
 
 def sentiment_momentum_rule(ctx: PredictionContext, horizon_seconds: int) -> Optional[Hypothesis]:
     """
-    Детерминированное правило Системы 1: оценивает совокупный сентимент связанных
-    новостных событий и текущую цену инструмента для формирования проверяемой гипотезы.
+    EN: Evaluates aggregated sentiment deltas from related graph edges against current price.
+    DE: Bewertet aggregierte Sentiment-Deltas verbundener Graphenkanten gegen den aktuellen Kurs.
     """
     raw_price = ctx.target_node.attributes.get("price")
     if raw_price is None:
@@ -24,7 +26,7 @@ def sentiment_momentum_rule(ctx: PredictionContext, horizon_seconds: int) -> Opt
     except (TypeError, ValueError):
         return None
 
-    sentiments: List_float = []
+    sentiments: List[float] = []
     for edge in ctx.related_edges:
         if "sentiment_score" in edge.delta:
             _, new_val = edge.delta["sentiment_score"]
@@ -58,8 +60,8 @@ def sentiment_momentum_rule(ctx: PredictionContext, horizon_seconds: int) -> Opt
         horizon_seconds=horizon_seconds,
         issued_at=ctx.reference_time,
         rationale=(
-            f"Symbolic rule sentiment_momentum: avg_sentiment={avg_sentiment:+.3f} "
-            f"across {len(sentiments)} news transitions; baseline_price={baseline_price:.4f}."
+            f"EN: Symbolic rule sentiment_momentum (avg={avg_sentiment:+.3f}, n={len(sentiments)}, "
+            f"base={baseline_price:.4f}). DE: Symbolische Regel sentiment_momentum."
         ),
         metadata={"avg_sentiment": avg_sentiment, "news_count": len(sentiments)},
     )

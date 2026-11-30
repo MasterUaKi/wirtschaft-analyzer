@@ -1,7 +1,9 @@
 # File: src/wirtschaft_analyzer/feeds.py
-# Version: 0.1.0 | Release Date: 2026-11-30
+# Version: 0.1.1 | Release Date: 2026-11-30
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
+# EN: Deterministic quote and RSS news collectors with bilingual sentiment scoring.
+# DE: Deterministische Kurs- und RSS-Nachrichten-Kollektoren mit zweisprachigem Sentiment-Scoring.
 
 from __future__ import annotations
 
@@ -25,13 +27,17 @@ POSITIVE_KEYWORDS = {
 NEGATIVE_KEYWORDS = {
     "miss", "misses", "drop", "drops", "plunge", "loss", "losses",
     "downgrade", "cut", "cuts", "warning", "probe", "lawsuit",
-    "verlust", "rückgang", "absturz", "warnung", "minus",
+    "verlust", "rueckgang", "absturz", "warnung", "minus",
 }
 
 
 def score_headline_sentiment(headline: str) -> float:
-    """Простой детерминированный лексический скоринг заголовка в диапазоне [-1.0, 1.0]."""
-    tokens = re.findall(r"[a-zäöüß]+", headline.lower())
+    """
+    EN: Computes a deterministic lexical sentiment score in [-1.0, 1.0].
+    DE: Berechnet einen deterministischen lexikalischen Sentiment-Wert in [-1.0, 1.0].
+    """
+    normalized = headline.lower().replace("ä", "ae").replace("ö", "oe").replace("ü", "ue").replace("ß", "ss")
+    tokens = re.findall(r"[a-z]+", normalized)
     if not tokens:
         return 0.0
     pos = sum(1 for t in tokens if t in POSITIVE_KEYWORDS)
@@ -43,7 +49,10 @@ def score_headline_sentiment(headline: str) -> float:
 
 
 def parse_stooq_csv(csv_text: str, ticker: str, raw_uri: str, source_id: str = "stooq_csv") -> Optional[QuoteTick]:
-    """Парсит CSV-ответ Stooq формата `Symbol,Date,Time,Open,High,Low,Close,Volume`."""
+    """
+    EN: Parses Stooq CSV quote output (`Symbol,Date,Time,Open,High,Low,Close,Volume`).
+    DE: Parst Stooq-CSV-Kursdaten (`Symbol,Date,Time,Open,High,Low,Close,Volume`).
+    """
     reader = csv.DictReader(io.StringIO(csv_text.strip()))
     for row in reader:
         close_raw = (row.get("Close") or "").strip()
@@ -80,7 +89,10 @@ def parse_stooq_csv(csv_text: str, ticker: str, raw_uri: str, source_id: str = "
 
 
 def parse_rss_headlines(xml_text: str, source_id: str = "rss_feed", default_ticker: Optional[str] = None) -> List[NewsEvent]:
-    """Извлекает заголовки и ссылки из RSS/XML-ленты новостей."""
+    """
+    EN: Extracts headlines and links from an RSS/XML news feed.
+    DE: Extrahiert Schlagzeilen und Links aus einem RSS/XML-Nachrichten-Feed.
+    """
     events: List[NewsEvent] = []
     now_utc = datetime.now(timezone.utc)
     try:
@@ -110,7 +122,10 @@ def parse_rss_headlines(xml_text: str, source_id: str = "rss_feed", default_tick
 
 
 async def fetch_quote_tick(ticker: str, quote_url: str, client: Optional[httpx.AsyncClient] = None) -> Optional[QuoteTick]:
-    """Асинхронно запрашивает и парсит текущую котировку по URL."""
+    """
+    EN: Asynchronously fetches and parses a live quote tick.
+    DE: Ruft einen aktuellen Kursticker asynchron ab und parst ihn.
+    """
     own_client = client is None
     http = client or httpx.AsyncClient(timeout=15.0, follow_redirects=True)
     try:
@@ -130,7 +145,10 @@ async def fetch_news_events(
     source_id: str = "rss_feed",
     client: Optional[httpx.AsyncClient] = None,
 ) -> List[NewsEvent]:
-    """Асинхронно загружает и разбирает RSS-ленту новостей."""
+    """
+    EN: Asynchronously fetches and parses an RSS news feed.
+    DE: Ruft einen RSS-Nachrichten-Feed asynchron ab und parst ihn.
+    """
     own_client = client is None
     http = client or httpx.AsyncClient(timeout=15.0, follow_redirects=True)
     try:
