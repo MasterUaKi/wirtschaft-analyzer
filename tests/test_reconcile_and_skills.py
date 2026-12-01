@@ -235,9 +235,9 @@ async def test_reconcile_and_evolve_detects_mismatch_and_activates_skill(tmp_pat
 async def test_reconcile_and_evolve_skips_evolution_when_forecast_confirmed(tmp_path: Path) -> None:
     """
     EN: Verifies reconcile_and_evolve() records a positive outcome without synthesizing a new skill
-        when yesterday's forecast direction matches today's price move.
+        when yesterday's BUY forecast matches today's +2.0% price move.
     DE: Prüft, dass reconcile_and_evolve() ein positives Ergebnis ohne unnötige Skill-Synthese
-        protokolliert, wenn die gestrige Prognose bestätigt wurde.
+        protokolliert, wenn die gestrige BUY-Prognose durch +2,0 % Kursanstieg bestätigt wurde.
     """
     pipe = _create_offline_pipeline(tmp_path, "reconcile_confirmed")
     yesterday = datetime(2026, 11, 30, 10, 0, 0, tzinfo=timezone.utc)
@@ -253,17 +253,25 @@ async def test_reconcile_and_evolve_skips_evolution_when_forecast_confirmed(tmp_
             transaction_time=yesterday,
         )
     )
-    await pipe.ingest_news(
-        NewsEvent(
-            headline="Siemens wins industrial automation contract",
-            source_id="rss_test",
-            raw_uri="https://example.local/news/sie-1",
-            sentiment_score=0.70,
-            matched_ticker="SIE.DE",
-            valid_time=yesterday,
-            transaction_time=yesterday,
+    for idx, title in enumerate(
+        [
+            "Siemens wins major industrial automation contract",
+            "Siemens raises full-year digital industries margin outlook",
+            "Siemens expands smart grid software orders in Europe",
+        ],
+        start=1,
+    ):
+        await pipe.ingest_news(
+            NewsEvent(
+                headline=title,
+                source_id="rss_test",
+                raw_uri=f"https://example.local/news/sie-{idx}",
+                sentiment_score=0.80,
+                matched_ticker="SIE.DE",
+                valid_time=yesterday,
+                transaction_time=yesterday,
+            )
         )
-    )
     await pipe.generate_hypotheses(horizon_seconds=86400, reference_time=yesterday)
 
     await pipe.ingest_quote(
@@ -285,6 +293,8 @@ async def test_reconcile_and_evolve_skips_evolution_when_forecast_confirmed(tmp_
     rows = pipe.journal.list_decisions_with_outcomes()
     assert len(rows) == 1
     assert int(rows[0]["direction_correct"]) == 1
+    assert rows[0]["actual_delta_pct"] == pytest.approx(2.0)
+    assert rows[0]["action_signal"] == "BUY"
     assert rows[0]["signal_return_pct"] == pytest.approx(2.0)
 
     pipe.close()
