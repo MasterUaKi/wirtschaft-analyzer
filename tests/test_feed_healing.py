@@ -137,7 +137,7 @@ async def test_market_feed_collector_fallback_cache_and_healing(
 
     inst = InstrumentConfig(
         ticker="SIE.DE",
-        name="Siemens AG",
+        canonical_name="Siemens AG",
         quote_url="https://example.local/broken-primary/SIE.DE",
         news_rss_url="https://example.local/rss/sie.xml",
     )
