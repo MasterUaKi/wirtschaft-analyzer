@@ -1,32 +1,91 @@
 {
-  "version": "0.2.0",
-  "release_date": "2026-11-30",
-  "author": "Oleh Riabtsev (MasterUaKi)",
-  "default_horizon_seconds": 3600,
+  "_meta": {
+    "file": "config/watchlist.json",
+    "version": "0.3.6",
+    "release_date": "2026-12-01",
+    "author": "Oleh Riabtsev (MasterUaKi)"
+  },
+  "default_horizon_seconds": 86400,
   "instruments": [
     {
       "ticker": "SAP.DE",
       "canonical_name": "SAP SE",
-      "aliases": ["SAP", "SAP SE", "SAP Aktie"],
-      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/SAP.DE?range=1d&interval=5m",
+      "aliases": ["SAP", "SAP SE", "SAP.DE"],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/SAP.DE",
       "fallback_quote_url": "https://stooq.com/q/l/?s=sap.de&f=sd2t2ohlcv&h&e=csv",
-      "news_rss_url": "https://feeds.finance.yahoo.com/rss/2.0/headline?s=SAP&region=US&lang=en-US"
+      "news_rss_url": "https://news.google.com/rss/search?q=SAP+SE+stock+OR+Aktie&hl=de&gl=DE&ceid=DE:de"
     },
     {
       "ticker": "SIE.DE",
       "canonical_name": "Siemens AG",
-      "aliases": ["Siemens", "Siemens AG", "Siemens Aktie"],
-      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/SIE.DE?range=1d&interval=5m",
+      "aliases": ["Siemens", "Siemens AG", "SIE.DE"],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/SIE.DE",
       "fallback_quote_url": "https://stooq.com/q/l/?s=sie.de&f=sd2t2ohlcv&h&e=csv",
-      "news_rss_url": "https://feeds.finance.yahoo.com/rss/2.0/headline?s=SIEGY&region=US&lang=en-US"
+      "news_rss_url": "https://news.google.com/rss/search?q=Siemens+AG+Aktie+OR+stock&hl=de&gl=DE&ceid=DE:de"
+    },
+    {
+      "ticker": "ALV.DE",
+      "canonical_name": "Allianz SE",
+      "aliases": ["Allianz", "Allianz SE", "ALV.DE"],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/ALV.DE",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=alv.de&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Allianz+SE+Aktie+OR+stock&hl=de&gl=DE&ceid=DE:de"
+    },
+    {
+      "ticker": "DTE.DE",
+      "canonical_name": "Deutsche Telekom AG",
+      "aliases": ["Deutsche Telekom", "Telekom", "DTE.DE"],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/DTE.DE",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=dte.de&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Deutsche+Telekom+Aktie+OR+stock&hl=de&gl=DE&ceid=DE:de"
+    },
+    {
+      "ticker": "MBG.DE",
+      "canonical_name": "Mercedes-Benz Group AG",
+      "aliases": ["Mercedes-Benz", "Mercedes-Benz Group", "MBG.DE"],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/MBG.DE",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=mbg.de&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Mercedes-Benz+Group+Aktie+OR+stock&hl=de&gl=DE&ceid=DE:de"
     },
     {
       "ticker": "NVDA.US",
       "canonical_name": "NVIDIA Corporation",
-      "aliases": ["NVIDIA", "Nvidia Corp", "NVDA"],
-      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/NVDA?range=1d&interval=5m",
+      "aliases": ["NVIDIA", "Nvidia", "NVDA", "NVDA.US"],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/NVDA",
       "fallback_quote_url": "https://stooq.com/q/l/?s=nvda.us&f=sd2t2ohlcv&h&e=csv",
-      "news_rss_url": "https://feeds.finance.yahoo.com/rss/2.0/headline?s=NVDA&region=US&lang=en-US"
+      "news_rss_url": "https://news.google.com/rss/search?q=NVIDIA+NVDA+stock&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "ticker": "MSFT.US",
+      "canonical_name": "Microsoft Corporation",
+      "aliases": ["Microsoft", "MSFT", "MSFT.US"],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/MSFT",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=msft.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Microsoft+MSFT+stock&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "ticker": "AAPL.US",
+      "canonical_name": "Apple Inc.",
+      "aliases": ["Apple", "AAPL", "AAPL.US"],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/AAPL",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=aapl.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Apple+AAPL+stock&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "ticker": "AMZN.US",
+      "canonical_name": "Amazon.com Inc.",
+      "aliases": ["Amazon", "AMZN", "AMZN.US"],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/AMZN",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=amzn.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Amazon+AMZN+stock&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "ticker": "JNJ.US",
+      "canonical_name": "Johnson & Johnson",
+      "aliases": ["Johnson & Johnson", "JNJ", "JNJ.US"],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/JNJ",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=jnj.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Johnson+and+Johnson+JNJ+stock&hl=en-US&gl=US&ceid=US:en"
     }
   ]
 }
