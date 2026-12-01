@@ -1,5 +1,5 @@
 # File: src/wirtschaft_analyzer/pipeline.py
-# Version: 0.3.4 | Release Date: 2026-12-01
+# Version: 0.3.5 | Release Date: 2026-12-01
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
 # EN: Closed-loop market pipeline with reconcile_and_evolve() comparing prior signals against today's prices/news and evolving System 1 skills.
@@ -239,9 +239,9 @@ class MarketForecastPipeline:
             if "sentiment_score" not in attrs:
                 continue
             matched = str(attrs.get("matched_ticker") or "").upper()
-            title = str(node.title or "").upper()
-            if (t_upper and (t_upper == matched or t_upper in title)) or (
-                base_sym and (base_sym == matched or base_sym in title)
+            headline = str(attrs.get("headline") or getattr(node, "canonical_name", "") or "").upper()
+            if (t_upper and (t_upper == matched or t_upper in headline)) or (
+                base_sym and (base_sym == matched or base_sym in headline)
             ):
                 try:
                     scores.append(float(attrs["sentiment_score"]))
