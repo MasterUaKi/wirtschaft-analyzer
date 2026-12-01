@@ -1,5 +1,5 @@
 # File: pyproject.toml
-# Version: 0.3.2 | Release Date: 2026-12-01
+# Version: 0.3.3 | Release Date: 2026-12-01
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
 
@@ -9,8 +9,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wirtschaft-analyzer"
-version = "0.3.2"
-description = "Empirical stock & news forecasting testbed powered by PyCognition with System 2 -> System 1 rule synthesis, BUY/SELL/HOLD signals, decision journaling, monthly retrospectives, and self-healing feeds"
+version = "0.3.3"
+description = "Empirical stock & news forecasting testbed powered by PyCognition with versioned System 1 skills, rollback, BUY/SELL/HOLD signals, decision journaling, monthly retrospectives, and self-healing feeds"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "LGPL-3.0-or-later" }

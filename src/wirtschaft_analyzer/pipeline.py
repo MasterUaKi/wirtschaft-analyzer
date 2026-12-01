@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/pipeline.py
-# Version: 0.3.2 | Release Date: 2026-12-01
+# Version: 0.3.3 | Release Date: 2026-12-01
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Closed-loop market pipeline with System 2 -> System 1 rule synthesis and optional strategy config persistence.
-# DE: Geschlossene Markt-Pipeline mit System-2-zu-System-1-Regelsynthese und optionalem Speichern der Strategie-Config.
+# EN: Closed-loop market pipeline integrating VersionedSkillRegistry for System 1 skill execution and rollback.
+# DE: Geschlossene Markt-Pipeline mit VersionedSkillRegistry für System-1-Skill-Ausführung und Rollback.
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import httpx
 from pycognition.prediction import DeepSeekSemanticPredictor
 from pycognition.prediction.hypothesis import Hypothesis, HypothesisStore
 from pycognition.prediction.predictor import NeuroSymbolicPredictor
+from pycognition.skill_versioning import SkillVersionRecord, VersionedSkillRegistry
 from pycognition.temporal.graph import EntityObservation, TemporalEventGraph
 from pycognition.temporal.resolver import AliasMemoryStore, NeuroSymbolicEntityResolver
 from pycognition.verification import (
@@ -40,20 +41,29 @@ from wirtschaft_analyzer.models import FeedDiagnostic, InstrumentConfig, NewsEve
 from wirtschaft_analyzer.retrospective import MonthlyRetrospectiveAnalyzer, MonthlyRetrospectiveReport
 from wirtschaft_analyzer.rule_synthesizer import RuleSynthesisResult, System2RuleSynthesizer
 from wirtschaft_analyzer.rules import sentiment_momentum_rule
-from wirtschaft_analyzer.strategy_signals import StrategyConfig, StrategySignalEngine, load_strategy_config
+from wirtschaft_analyzer.strategy_signals import (
+    ActionSignal,
+    SignalEvaluation,
+    SignalPolicyConfig,
+    StrategyConfig,
+    StrategySignalEngine,
+    load_strategy_config,
+)
 
 
 class MarketForecastPipeline:
     """
     EN: Closed-loop testbed orchestrating entity resolution, bitemporal graph ingestion,
         System 1/2 neuro-symbolic prediction, probability calibration, cached feed self-healing,
-        BUY/SELL/HOLD signal evaluation, decision journaling, due verification, retrospectives,
-        and System 2 rule synthesis for System 1.
+        BUY/SELL/HOLD signal evaluation, versioned System 1 skills with rollback, decision
+        journaling, due verification, retrospectives, and System 2 rule synthesis.
     DE: Geschlossenes Testbed für Entitätsauflösung, bitemporale Graphenaufnahme,
         System-1/2-Prognose, Wahrscheinlichkeitskalibrierung, gecachten Feed-Self-Healing,
-        BUY/SELL/HOLD-Signale, Entscheidungsjournal, Verifikation, Retrospektiven
-        und System-2-Regelsynthese für System 1.
+        BUY/SELL/HOLD-Signale, versionierte System-1-Skills inkl. Rollback, Entscheidungsjournal,
+        Verifikation, Retrospektiven und System-2-Regelsynthese.
     """
+
+    DEFAULT_SYSTEM1_SKILL_ID = "sys1_market_signal_skill"
 
     def __init__(
         self,
@@ -97,6 +107,7 @@ class MarketForecastPipeline:
             base_config=self.strategy_config,
             artifacts_dir=self.data_dir / "synthesized_rules",
         )
+        self.skill_registry = VersionedSkillRegistry(self.data_dir / "skill_registry")
         self.calibrator = ProbabilityCalibrator(min_samples=3, learning_rate=0.35)
         self.root_cause = RootCauseAnalyzer()
         self.self_healing = FeedSelfHealingService() if enable_self_healing else None
@@ -167,6 +178,117 @@ class MarketForecastPipeline:
         )
         return pipe
 
+    def register_system1_skill(
+        self,
+        *,
+        version: str,
+        source_code: str,
+        skill_id: Optional[str] = None,
+        entrypoint: str = "run_system1",
+        activate_immediately: bool = True,
+        retrospective_ref: Optional[str] = None,
+        notes: Optional[str] = None,
+    ) -> SkillVersionRecord:
+        """
+        EN: Registers a validated System 1 skill version and optionally activates it.
+        DE: Registriert eine AST-geprüfte System-1-Skill-Version und aktiviert sie optional.
+        """
+        sid = skill_id or self.DEFAULT_SYSTEM1_SKILL_ID
+        rec = self.skill_registry.register_candidate(
+            skill_id=sid,
+            version=version,
+            source_code=source_code,
+            entrypoint=entrypoint,
+            retrospective_ref=retrospective_ref,
+            notes=notes,
+        )
+        if activate_immediately:
+            rec = self.skill_registry.activate(sid, version)
+        return rec
+
+    def rollback_system1_skill(
+        self,
+        *,
+        skill_id: Optional[str] = None,
+        target_version: Optional[str] = None,
+        reason: Optional[str] = None,
+    ) -> SkillVersionRecord:
+        """
+        EN: Rolls back a System 1 skill to a prior or specified version.
+        DE: Führt ein Rollback eines System-1-Skills auf eine vorherige oder angegebene Version aus.
+        """
+        sid = skill_id or self.DEFAULT_SYSTEM1_SKILL_ID
+        return self.skill_registry.rollback(sid, target_version=target_version, reason=reason)
+
+    def evaluate_signal_with_skill_or_engine(
+        self,
+        *,
+        direction: str,
+        predicted_delta_pct: float,
+        calibrated_probability: float,
+        matched_headlines_count: int = 0,
+        used_fallback: bool = False,
+        stale_data: bool = False,
+        ticker: Optional[str] = None,
+        avg_sentiment_score: Optional[float] = None,
+        skill_id: Optional[str] = None,
+    ) -> Tuple[SignalEvaluation, Optional[SkillVersionRecord]]:
+        """
+        EN: Evaluates BUY/SELL/HOLD using the active versioned System 1 skill when available,
+            falling back safely to StrategySignalEngine on missing or failing skills.
+        DE: Bewertet BUY/SELL/HOLD über den aktiven versionierten System-1-Skill mit sicherem
+            Fallback auf StrategySignalEngine bei fehlendem oder fehlerhaftem Skill.
+        """
+        sid = skill_id or self.DEFAULT_SYSTEM1_SKILL_ID
+        base_eval = self.signal_engine.evaluate(
+            direction=direction,
+            predicted_delta_pct=predicted_delta_pct,
+            calibrated_probability=calibrated_probability,
+            matched_headlines_count=matched_headlines_count,
+            used_fallback=used_fallback,
+            stale_data=stale_data,
+            ticker=ticker,
+        )
+        active_skill = self.skill_registry.get_active(sid)
+        if active_skill is None:
+            return base_eval, None
+
+        ctx: Dict[str, Any] = {
+            "ticker": ticker,
+            "direction": str(direction or "FLAT").upper(),
+            "predicted_delta_pct": float(predicted_delta_pct),
+            "calibrated_probability": float(calibrated_probability),
+            "matched_headlines_count": int(matched_headlines_count),
+            "used_fallback": bool(used_fallback),
+            "stale_data": bool(stale_data),
+            "avg_sentiment_score": avg_sentiment_score,
+            "default_signal": base_eval.signal.value,
+            "thresholds": base_eval.thresholds_used,
+        }
+        try:
+            fn = self.skill_registry.load_active_callable(sid)
+            raw_out = fn(ctx)
+            if isinstance(raw_out, dict):
+                sig_val = str(raw_out.get("signal") or base_eval.signal.value).upper()
+                reason_val = str(raw_out.get("reason") or base_eval.reason)
+            else:
+                sig_val = str(raw_out or base_eval.signal.value).upper()
+                reason_val = (
+                    f"EN: Skill {sid}@{active_skill.version} emitted {sig_val}. "
+                    f"DE: Skill {sid}@{active_skill.version} lieferte {sig_val}."
+                )
+            action = ActionSignal(sig_val) if sig_val in {s.value for s in ActionSignal} else base_eval.signal
+            return (
+                base_eval.model_copy(update={"signal": action, "reason": reason_val}),
+                active_skill,
+            )
+        except Exception as exc:
+            fallback_reason = (
+                f"{base_eval.reason} | EN: Skill {sid}@{active_skill.version} fallback ({exc}). "
+                f"DE: Skill-{sid}@{active_skill.version}-Fallback ({exc})."
+            )
+            return base_eval.model_copy(update={"reason": fallback_reason}), active_skill
+
     def sync_calibration(self) -> CalibrationReport:
         """
         EN: Synchronizes ProbabilityCalibrator with existing verification records and returns report.
@@ -218,7 +340,7 @@ class MarketForecastPipeline:
         fb_flags = self._fallback_used_by_ticker.get(ticker, {})
         used_fb = bool(fb_flags.get("quote", False)) or bool(fb_flags.get("news_rss", False))
 
-        sig_eval = self.signal_engine.evaluate(
+        sig_eval, active_skill = self.evaluate_signal_with_skill_or_engine(
             direction=pred_dir,
             predicted_delta_pct=delta_pct,
             calibrated_probability=cal_prob,
@@ -226,8 +348,17 @@ class MarketForecastPipeline:
             used_fallback=used_fb,
             stale_data=False,
             ticker=ticker,
+            avg_sentiment_score=float(avg_sent) if avg_sent is not None else None,
         )
-        self.last_signals[str(getattr(hyp, "hypothesis_id", ""))] = sig_eval.model_dump()
+        skill_meta = (
+            {"skill_id": active_skill.skill_id, "skill_version": active_skill.version, "sha256": active_skill.sha256}
+            if active_skill is not None
+            else None
+        )
+        sig_payload = sig_eval.model_dump()
+        if skill_meta:
+            sig_payload["skill"] = skill_meta
+        self.last_signals[str(getattr(hyp, "hypothesis_id", ""))] = sig_payload
 
         self.journal.record_decision(
             hypothesis_id=str(getattr(hyp, "hypothesis_id", "")),
@@ -252,6 +383,7 @@ class MarketForecastPipeline:
                 "source": src,
                 "metadata": meta,
                 "signal_evaluation": sig_eval.model_dump(),
+                "active_skill": skill_meta,
                 "cached_fallback_urls": {
                     f"{k[0]}:{k[1]}": v for k, v in self._cached_fallback_urls.items() if k[0] == ticker
                 },
@@ -749,8 +881,6 @@ class MarketForecastPipeline:
         target_cfg_path: Optional[Path] = None
         if persist_config_path is not None:
             target_cfg_path = Path(persist_config_path)
-        elif self.strategy_config_path is not None and persist_config_path is not False:
-            target_cfg_path = None
 
         if target_cfg_path is not None:
             target_cfg_path.parent.mkdir(parents=True, exist_ok=True)
@@ -760,27 +890,17 @@ class MarketForecastPipeline:
             )
 
         if apply_to_pipeline:
-            self.strategy_config = StrategyConfig(
-                version=str(synthesis.updated_config.get("version", self.strategy_config.version)),
-                release_date=str(synthesis.updated_config.get("release_date", self.strategy_config.release_date)),
-                author=str(synthesis.updated_config.get("author", self.strategy_config.author)),
-                signal_policy=load_strategy_config(target_cfg_path).signal_policy
-                if target_cfg_path and target_cfg_path.exists()
-                else StrategySignalEngine(
-                    config=StrategyConfig(
-                        version=self.strategy_config.version,
-                        release_date=self.strategy_config.release_date,
-                        author=self.strategy_config.author,
-                        raw=synthesis.updated_config,
-                    )
-                ).config.signal_policy,
-                raw=synthesis.updated_config,
+            pol_raw = (
+                synthesis.updated_config.get("signal_policy")
+                if isinstance(synthesis.updated_config.get("signal_policy"), dict)
+                else {}
             )
-            pol_raw = synthesis.updated_config.get("signal_policy") if isinstance(synthesis.updated_config.get("signal_policy"), dict) else {}
-            forecast_raw = synthesis.updated_config.get("forecasting") if isinstance(synthesis.updated_config.get("forecasting"), dict) else {}
+            forecast_raw = (
+                synthesis.updated_config.get("forecasting")
+                if isinstance(synthesis.updated_config.get("forecasting"), dict)
+                else {}
+            )
             min_hl = pol_raw.get("min_matched_headlines", forecast_raw.get("min_matched_headlines_for_directional", 3))
-            from wirtschaft_analyzer.strategy_signals import SignalPolicyConfig
-
             updated_policy = SignalPolicyConfig(
                 min_calibrated_probability=float(pol_raw.get("min_calibrated_probability", 0.60)),
                 min_buy_delta_pct=float(pol_raw.get("min_buy_delta_pct", 0.50)),
@@ -790,10 +910,20 @@ class MarketForecastPipeline:
                 hold_on_stale_data=bool(pol_raw.get("hold_on_stale_data", True)),
                 hold_on_low_headline_count=bool(pol_raw.get("hold_on_low_headline_count", True)),
             )
-            self.strategy_config.signal_policy = updated_policy
+            self.strategy_config = StrategyConfig(
+                version=str(synthesis.updated_config.get("version", self.strategy_config.version)),
+                release_date=str(synthesis.updated_config.get("release_date", self.strategy_config.release_date)),
+                author=str(synthesis.updated_config.get("author", self.strategy_config.author)),
+                signal_policy=updated_policy,
+                raw=synthesis.updated_config,
+            )
             self.signal_engine = StrategySignalEngine(config=self.strategy_config)
 
-            calib_raw = synthesis.updated_config.get("calibration") if isinstance(synthesis.updated_config.get("calibration"), dict) else {}
+            calib_raw = (
+                synthesis.updated_config.get("calibration")
+                if isinstance(synthesis.updated_config.get("calibration"), dict)
+                else {}
+            )
             self.calibrator.min_samples = int(calib_raw.get("min_samples", self.calibrator.min_samples))
             self.calibrator.learning_rate = float(calib_raw.get("learning_rate", self.calibrator.learning_rate))
 
