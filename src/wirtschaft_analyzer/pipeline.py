@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/pipeline.py
-# Version: 0.3.1 | Release Date: 2026-11-30
+# Version: 0.3.2 | Release Date: 2026-12-01
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Closed-loop market pipeline integrating StrategyConfig, StrategySignalEngine, DecisionJournalStore, and MonthlyRetrospectiveAnalyzer.
-# DE: Geschlossene Markt-Pipeline mit Integration von StrategyConfig, StrategySignalEngine, DecisionJournalStore und MonthlyRetrospectiveAnalyzer.
+# EN: Closed-loop market pipeline with System 2 -> System 1 rule synthesis and optional strategy config persistence.
+# DE: Geschlossene Markt-Pipeline mit System-2-zu-System-1-Regelsynthese und optionalem Speichern der Strategie-Config.
 
 from __future__ import annotations
 
@@ -38,6 +38,7 @@ from wirtschaft_analyzer.healing import FeedSelfHealingService, parse_fallback_q
 from wirtschaft_analyzer.journal import DecisionJournalStore
 from wirtschaft_analyzer.models import FeedDiagnostic, InstrumentConfig, NewsEvent, QuoteTick
 from wirtschaft_analyzer.retrospective import MonthlyRetrospectiveAnalyzer, MonthlyRetrospectiveReport
+from wirtschaft_analyzer.rule_synthesizer import RuleSynthesisResult, System2RuleSynthesizer
 from wirtschaft_analyzer.rules import sentiment_momentum_rule
 from wirtschaft_analyzer.strategy_signals import StrategyConfig, StrategySignalEngine, load_strategy_config
 
@@ -46,10 +47,12 @@ class MarketForecastPipeline:
     """
     EN: Closed-loop testbed orchestrating entity resolution, bitemporal graph ingestion,
         System 1/2 neuro-symbolic prediction, probability calibration, cached feed self-healing,
-        BUY/SELL/HOLD signal evaluation, decision journaling, due verification, and retrospectives.
+        BUY/SELL/HOLD signal evaluation, decision journaling, due verification, retrospectives,
+        and System 2 rule synthesis for System 1.
     DE: Geschlossenes Testbed für Entitätsauflösung, bitemporale Graphenaufnahme,
         System-1/2-Prognose, Wahrscheinlichkeitskalibrierung, gecachten Feed-Self-Healing,
-        BUY/SELL/HOLD-Signale, Entscheidungsjournal, Verifikation und Retrospektiven.
+        BUY/SELL/HOLD-Signale, Entscheidungsjournal, Verifikation, Retrospektiven
+        und System-2-Regelsynthese für System 1.
     """
 
     def __init__(
@@ -61,11 +64,13 @@ class MarketForecastPipeline:
         enable_calibration: bool = True,
         enable_self_healing: bool = True,
         strategy_config: Optional[StrategyConfig] = None,
+        strategy_config_path: Optional[Path | str] = None,
     ) -> None:
         self.instruments = instruments
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.strategy_config = strategy_config or load_strategy_config()
+        self.strategy_config_path = Path(strategy_config_path) if strategy_config_path is not None else None
+        self.strategy_config = strategy_config or load_strategy_config(self.strategy_config_path)
         self.signal_engine = StrategySignalEngine(config=self.strategy_config)
 
         self.default_horizon_seconds = default_horizon_seconds
@@ -87,6 +92,10 @@ class MarketForecastPipeline:
             reports_dir=self.data_dir / str(
                 (self.strategy_config.raw.get("retrospective") or {}).get("reports_subdir", "retrospectives")
             ),
+        )
+        self.rule_synthesizer = System2RuleSynthesizer(
+            base_config=self.strategy_config,
+            artifacts_dir=self.data_dir / "synthesized_rules",
         )
         self.calibrator = ProbabilityCalibrator(min_samples=3, learning_rate=0.35)
         self.root_cause = RootCauseAnalyzer()
@@ -116,6 +125,7 @@ class MarketForecastPipeline:
         self.last_diagnostics: List[FeedDiagnostic] = []
         self.last_healing_reports: List[Dict[str, Any]] = []
         self.last_signals: Dict[str, Dict[str, Any]] = {}
+        self.last_rule_synthesis: Optional[RuleSynthesisResult] = None
 
     @classmethod
     def from_config_file(
@@ -127,7 +137,8 @@ class MarketForecastPipeline:
         enable_self_healing: Optional[bool] = None,
         strategy_config_path: Optional[Path | str] = None,
     ) -> "MarketForecastPipeline":
-        strat_cfg = load_strategy_config(strategy_config_path)
+        resolved_strat_path = strategy_config_path or Path("config/strategy_and_retrospective.json")
+        strat_cfg = load_strategy_config(resolved_strat_path)
         forecast_cfg = strat_cfg.raw.get("forecasting") if isinstance(strat_cfg.raw.get("forecasting"), dict) else {}
         calib_cfg = strat_cfg.raw.get("calibration") if isinstance(strat_cfg.raw.get("calibration"), dict) else {}
         heal_cfg = strat_cfg.raw.get("self_healing") if isinstance(strat_cfg.raw.get("self_healing"), dict) else {}
@@ -148,6 +159,7 @@ class MarketForecastPipeline:
             enable_calibration=use_cal,
             enable_self_healing=use_heal,
             strategy_config=strat_cfg,
+            strategy_config_path=resolved_strat_path,
         )
         pipe.calibrator = ProbabilityCalibrator(
             min_samples=int(calib_cfg.get("min_samples", 3)),
@@ -707,6 +719,86 @@ class MarketForecastPipeline:
         DE: Erstellt einen monatlichen Retrospektivbericht aus dem Entscheidungsjournal und speichert JSON/MD.
         """
         return self.retrospective.analyze_period(days=days, end_time=end_time, write_files=write_files)
+
+    def synthesize_system1_rule(
+        self,
+        *,
+        days: int = 30,
+        report: Optional[MonthlyRetrospectiveReport] = None,
+        rule_id: str = "sys1_adaptive_sentiment_policy",
+        rule_version: str = "1.1.0",
+        write_artifact: bool = True,
+        persist_config_path: Optional[Path | str] = None,
+        apply_to_pipeline: bool = True,
+    ) -> RuleSynthesisResult:
+        """
+        EN: Synthesizes a System 1 rule specification from a retrospective report, optionally
+            persists the updated strategy config JSON, and refreshes active pipeline components.
+        DE: Synthetisiert aus einem Retrospektivbericht eine System-1-Regelspezifikation,
+            speichert optional die Strategie-Config und aktualisiert aktive Pipeline-Komponenten.
+        """
+        retro_report = report or self.run_monthly_retrospective(days=days, write_files=False)
+        self.rule_synthesizer.base_config = self.strategy_config
+        synthesis = self.rule_synthesizer.synthesize_from_report(
+            retro_report,
+            rule_id=rule_id,
+            rule_version=rule_version,
+            write_artifact=write_artifact,
+        )
+
+        target_cfg_path: Optional[Path] = None
+        if persist_config_path is not None:
+            target_cfg_path = Path(persist_config_path)
+        elif self.strategy_config_path is not None and persist_config_path is not False:
+            target_cfg_path = None
+
+        if target_cfg_path is not None:
+            target_cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            target_cfg_path.write_text(
+                json.dumps(synthesis.updated_config, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+        if apply_to_pipeline:
+            self.strategy_config = StrategyConfig(
+                version=str(synthesis.updated_config.get("version", self.strategy_config.version)),
+                release_date=str(synthesis.updated_config.get("release_date", self.strategy_config.release_date)),
+                author=str(synthesis.updated_config.get("author", self.strategy_config.author)),
+                signal_policy=load_strategy_config(target_cfg_path).signal_policy
+                if target_cfg_path and target_cfg_path.exists()
+                else StrategySignalEngine(
+                    config=StrategyConfig(
+                        version=self.strategy_config.version,
+                        release_date=self.strategy_config.release_date,
+                        author=self.strategy_config.author,
+                        raw=synthesis.updated_config,
+                    )
+                ).config.signal_policy,
+                raw=synthesis.updated_config,
+            )
+            pol_raw = synthesis.updated_config.get("signal_policy") if isinstance(synthesis.updated_config.get("signal_policy"), dict) else {}
+            forecast_raw = synthesis.updated_config.get("forecasting") if isinstance(synthesis.updated_config.get("forecasting"), dict) else {}
+            min_hl = pol_raw.get("min_matched_headlines", forecast_raw.get("min_matched_headlines_for_directional", 3))
+            from wirtschaft_analyzer.strategy_signals import SignalPolicyConfig
+
+            updated_policy = SignalPolicyConfig(
+                min_calibrated_probability=float(pol_raw.get("min_calibrated_probability", 0.60)),
+                min_buy_delta_pct=float(pol_raw.get("min_buy_delta_pct", 0.50)),
+                max_sell_delta_pct=float(pol_raw.get("max_sell_delta_pct", -0.50)),
+                min_matched_headlines=int(min_hl),
+                allow_fallback_assisted_signals=bool(pol_raw.get("allow_fallback_assisted_signals", True)),
+                hold_on_stale_data=bool(pol_raw.get("hold_on_stale_data", True)),
+                hold_on_low_headline_count=bool(pol_raw.get("hold_on_low_headline_count", True)),
+            )
+            self.strategy_config.signal_policy = updated_policy
+            self.signal_engine = StrategySignalEngine(config=self.strategy_config)
+
+            calib_raw = synthesis.updated_config.get("calibration") if isinstance(synthesis.updated_config.get("calibration"), dict) else {}
+            self.calibrator.min_samples = int(calib_raw.get("min_samples", self.calibrator.min_samples))
+            self.calibrator.learning_rate = float(calib_raw.get("learning_rate", self.calibrator.learning_rate))
+
+        self.last_rule_synthesis = synthesis
+        return synthesis
 
     def close(self) -> None:
         self.graph.close()
