@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/pipeline.py
-# Version: 0.3.3 | Release Date: 2026-12-01
+# Version: 0.3.4 | Release Date: 2026-12-01
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Closed-loop market pipeline integrating VersionedSkillRegistry for System 1 skill execution and rollback.
-# DE: Geschlossene Markt-Pipeline mit VersionedSkillRegistry für System-1-Skill-Ausführung und Rollback.
+# EN: Closed-loop market pipeline with reconcile_and_evolve() comparing prior signals against today's prices/news and evolving System 1 skills.
+# DE: Geschlossene Markt-Pipeline mit reconcile_and_evolve() zum Abgleich früherer Signale mit aktuellen Kursen/News und Skill-Evolution.
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import httpx
 from pycognition.prediction import DeepSeekSemanticPredictor
 from pycognition.prediction.hypothesis import Hypothesis, HypothesisStore
 from pycognition.prediction.predictor import NeuroSymbolicPredictor
+from pycognition.skill_evolution import EvolutionSynthesisOutcome, MismatchObservation, SkillEvolutionEngine
 from pycognition.skill_versioning import SkillVersionRecord, VersionedSkillRegistry
 from pycognition.temporal.graph import EntityObservation, TemporalEventGraph
 from pycognition.temporal.resolver import AliasMemoryStore, NeuroSymbolicEntityResolver
@@ -36,7 +37,7 @@ from wirtschaft_analyzer.feeds import (
     fetch_quote_tick_with_diag,
 )
 from wirtschaft_analyzer.healing import FeedSelfHealingService, parse_fallback_quote_payload
-from wirtschaft_analyzer.journal import DecisionJournalStore
+from wirtschaft_analyzer.journal import DecisionJournalStore, _parse_dt
 from wirtschaft_analyzer.models import FeedDiagnostic, InstrumentConfig, NewsEvent, QuoteTick
 from wirtschaft_analyzer.retrospective import MonthlyRetrospectiveAnalyzer, MonthlyRetrospectiveReport
 from wirtschaft_analyzer.rule_synthesizer import RuleSynthesisResult, System2RuleSynthesizer
@@ -55,12 +56,12 @@ class MarketForecastPipeline:
     """
     EN: Closed-loop testbed orchestrating entity resolution, bitemporal graph ingestion,
         System 1/2 neuro-symbolic prediction, probability calibration, cached feed self-healing,
-        BUY/SELL/HOLD signal evaluation, versioned System 1 skills with rollback, decision
-        journaling, due verification, retrospectives, and System 2 rule synthesis.
+        BUY/SELL/HOLD signal evaluation, versioned System 1 skills with rollback and evolution,
+        decision journaling, due verification, retrospectives, and System 2 rule synthesis.
     DE: Geschlossenes Testbed für Entitätsauflösung, bitemporale Graphenaufnahme,
         System-1/2-Prognose, Wahrscheinlichkeitskalibrierung, gecachten Feed-Self-Healing,
-        BUY/SELL/HOLD-Signale, versionierte System-1-Skills inkl. Rollback, Entscheidungsjournal,
-        Verifikation, Retrospektiven und System-2-Regelsynthese.
+        BUY/SELL/HOLD-Signale, versionierte System-1-Skills inkl. Rollback und Evolution,
+        Entscheidungsjournal, Verifikation, Retrospektiven und System-2-Regelsynthese.
     """
 
     DEFAULT_SYSTEM1_SKILL_ID = "sys1_market_signal_skill"
@@ -108,6 +109,10 @@ class MarketForecastPipeline:
             artifacts_dir=self.data_dir / "synthesized_rules",
         )
         self.skill_registry = VersionedSkillRegistry(self.data_dir / "skill_registry")
+        self.skill_evolution = SkillEvolutionEngine(
+            registry=self.skill_registry,
+            default_skill_id=self.DEFAULT_SYSTEM1_SKILL_ID,
+        )
         self.calibrator = ProbabilityCalibrator(min_samples=3, learning_rate=0.35)
         self.root_cause = RootCauseAnalyzer()
         self.self_healing = FeedSelfHealingService() if enable_self_healing else None
@@ -137,6 +142,7 @@ class MarketForecastPipeline:
         self.last_healing_reports: List[Dict[str, Any]] = []
         self.last_signals: Dict[str, Dict[str, Any]] = {}
         self.last_rule_synthesis: Optional[RuleSynthesisResult] = None
+        self.last_evolution_outcome: Optional[EvolutionSynthesisOutcome] = None
 
     @classmethod
     def from_config_file(
@@ -220,6 +226,150 @@ class MarketForecastPipeline:
         sid = skill_id or self.DEFAULT_SYSTEM1_SKILL_ID
         return self.skill_registry.rollback(sid, target_version=target_version, reason=reason)
 
+    def _current_ticker_news_stats(self, ticker: str) -> Tuple[int, Optional[float]]:
+        """
+        EN: Computes current matched headline count and average sentiment score for `ticker` from graph nodes.
+        DE: Berechnet aktuelle Trefferzahl und mittleres Sentiment für `ticker` aus den Graphenknoten.
+        """
+        t_upper = str(ticker or "").upper()
+        base_sym = t_upper.split(".")[0] if "." in t_upper else t_upper
+        scores: List[float] = []
+        for node in self.graph.list_nodes():
+            attrs = node.attributes if isinstance(node.attributes, dict) else {}
+            if "sentiment_score" not in attrs:
+                continue
+            matched = str(attrs.get("matched_ticker") or "").upper()
+            title = str(node.title or "").upper()
+            if (t_upper and (t_upper == matched or t_upper in title)) or (
+                base_sym and (base_sym == matched or base_sym in title)
+            ):
+                try:
+                    scores.append(float(attrs["sentiment_score"]))
+                except (TypeError, ValueError):
+                    pass
+        if not scores:
+            return 0, None
+        return len(scores), round(sum(scores) / len(scores), 4)
+
+    def reconcile_and_evolve(
+        self,
+        *,
+        reference_time: Optional[datetime] = None,
+        next_skill_version: str = "1.1.0",
+        evolve_on_mismatch: bool = True,
+        activate_if_improved: bool = True,
+        rollback_on_regression: bool = True,
+        skill_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        EN: Reconciles prior/yesterday's decisions against today's prices and news sentiment,
+            records verified outcomes, and evolves a System 1 skill when discrepancies occur.
+        DE: Gleicht frühere/gestrige Entscheidungen mit heutigen Kursen und News-Sentiment ab,
+            protokolliert Ergebnisse und entwickelt bei Abweichungen einen System-1-Skill weiter.
+        """
+        now = _parse_dt(reference_time) or datetime.now(timezone.utc)
+        rows = self.journal.list_decisions_with_outcomes()
+        mismatches: List[MismatchObservation] = []
+        reconciled_count = 0
+
+        for row in rows:
+            ticker = str(row.get("ticker") or "")
+            hyp_id = str(row.get("hypothesis_id") or "")
+            base_px = float(row.get("baseline_price") or 0.0)
+            pred_dir = str(row.get("predicted_direction") or "FLAT").upper()
+            pred_delta = float(row.get("predicted_delta_pct") or 0.0)
+            cal_prob = float(row.get("calibrated_probability") or 0.5)
+            action_sig = str(row.get("action_signal") or "HOLD").upper()
+            prev_sent = row.get("avg_sentiment_score")
+            prev_sent_f = float(prev_sent) if prev_sent is not None else None
+
+            curr_px = self._latest_price_by_ticker.get(ticker)
+            if curr_px is None and row.get("actual_price") is not None:
+                curr_px = float(row["actual_price"])
+            if curr_px is None:
+                cid = str(row.get("canonical_id") or "")
+                node = self.graph.get_node(cid) if cid else None
+                if node and isinstance(node.attributes, dict) and node.attributes.get("price") is not None:
+                    curr_px = float(node.attributes["price"])
+
+            curr_hl_count, curr_sent = self._current_ticker_news_stats(ticker)
+            hl_for_obs = curr_hl_count if curr_hl_count > 0 else int(row.get("matched_headlines_count") or 0)
+            used_fb = bool(row.get("used_fallback_quote")) or bool(row.get("used_fallback_news"))
+
+            if curr_px is not None and base_px > 0:
+                actual_delta = ((curr_px - base_px) / base_px) * 100.0
+                if actual_delta > 0.15:
+                    actual_dir = "UP"
+                elif actual_delta < -0.15:
+                    actual_dir = "DOWN"
+                else:
+                    actual_dir = "FLAT"
+
+                if pred_dir == "UP":
+                    is_ok = actual_delta > 0.0
+                elif pred_dir == "DOWN":
+                    is_ok = actual_delta < 0.0
+                else:
+                    is_ok = actual_dir == "FLAT"
+
+                if row.get("direction_correct") is None and hyp_id:
+                    self.journal.record_outcome(
+                        hypothesis_id=hyp_id,
+                        actual_price=curr_px,
+                        actual_direction=actual_dir,
+                        actual_delta_pct=round(actual_delta, 4),
+                        direction_correct=is_ok,
+                        brier_score=round((cal_prob - (1.0 if is_ok else 0.0)) ** 2, 4),
+                        absolute_error=round(abs(float(row.get("predicted_price") or base_px) - curr_px), 4),
+                        root_cause="NONE" if is_ok else "DIRECTION_MISMATCH",
+                        healing_action="NO_ACTION" if is_ok else "EVOLVE_SYSTEM1_SKILL",
+                        diagnostic_notes="Reconciled against latest observed quote and news sentiment.",
+                        verified_at=now,
+                    )
+                reconciled_count += 1
+
+                if not is_ok:
+                    mismatches.append(
+                        MismatchObservation(
+                            record_id=str(row.get("decision_id") or hyp_id),
+                            subject_id=ticker,
+                            predicted_direction=pred_dir,
+                            actual_direction=actual_dir,
+                            action_signal=action_sig,
+                            predicted_delta_pct=pred_delta,
+                            actual_delta_pct=round(actual_delta, 4),
+                            calibrated_probability=cal_prob,
+                            matched_headlines_count=hl_for_obs,
+                            prev_sentiment_score=prev_sent_f,
+                            curr_sentiment_score=curr_sent,
+                            used_fallback=used_fb,
+                            extra_context={
+                                "baseline_price": base_px,
+                                "current_price": curr_px,
+                                "decided_at": row.get("decided_at"),
+                            },
+                        )
+                    )
+
+        evolution_outcome: Optional[EvolutionSynthesisOutcome] = None
+        if evolve_on_mismatch and mismatches:
+            evolution_outcome = self.skill_evolution.evolve_skill(
+                observations=mismatches,
+                version=next_skill_version,
+                skill_id=skill_id or self.DEFAULT_SYSTEM1_SKILL_ID,
+                activate_if_improved=activate_if_improved,
+                rollback_on_regression=rollback_on_regression,
+                retrospective_ref=f"reconcile_{now.strftime('%Y_%m_%d')}",
+            )
+            self.last_evolution_outcome = evolution_outcome
+
+        return {
+            "reconciled_count": reconciled_count,
+            "mismatch_count": len(mismatches),
+            "mismatches": [m.model_dump() for m in mismatches],
+            "evolution": evolution_outcome.model_dump() if evolution_outcome is not None else None,
+        }
+
     def evaluate_signal_with_skill_or_engine(
         self,
         *,
@@ -253,6 +403,7 @@ class MarketForecastPipeline:
         if active_skill is None:
             return base_eval, None
 
+        _, curr_sent = self._current_ticker_news_stats(ticker or "")
         ctx: Dict[str, Any] = {
             "ticker": ticker,
             "direction": str(direction or "FLAT").upper(),
@@ -261,6 +412,8 @@ class MarketForecastPipeline:
             "matched_headlines_count": int(matched_headlines_count),
             "used_fallback": bool(used_fallback),
             "stale_data": bool(stale_data),
+            "prev_sentiment_score": avg_sentiment_score,
+            "curr_sentiment_score": curr_sent if curr_sent is not None else avg_sentiment_score,
             "avg_sentiment_score": avg_sentiment_score,
             "default_signal": base_eval.signal.value,
             "thresholds": base_eval.thresholds_used,
