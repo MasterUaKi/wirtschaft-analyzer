@@ -1,24 +1,25 @@
 # File: src/wirtschaft_analyzer/progress_ui.py
 # Version: 0.3.6 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
-# Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Real-time terminal progress tracker with elapsed time, adaptive ETA, and async heartbeat for daily runs.
-# DE: Echtzeit-Fortschrittsanzeige mit verstrichener Zeit, adaptiver Restzeit (ETA) und Heartbeat für Tagesläufe.
+# Repository: [https://github.com/MasterUaKi/wirtschaft-analyzer](https://github.com/MasterUaKi/wirtschaft-analyzer)
+# EN: Single-line terminal progress bar with elapsed time, adaptive ETA, and terminal width clamping.
+# DE: Einzeilige Terminal-Fortschrittsanzeige mit verstrichener Zeit, adaptiver ETA und Breitenbegrenzung.
 
 from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import sys
 import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, TextIO
 
 DEFAULT_STAGE_ESTIMATES_SEC: Dict[str, float] = {
-    "collect": 8.0,
-    "reconcile": 10.0,
+    "collect": 20.0,
+    "reconcile": 5.0,
     "hypotheses": 35.0,
-    "reports": 1.5,
+    "reports": 1.0,
 }
 
 
@@ -35,7 +36,7 @@ def format_duration(seconds: float) -> str:
     return f"{mins}m {rem:02d}s"
 
 
-def render_progress_bar(fraction: float, width: int = 16) -> str:
+def render_progress_bar(fraction: float, width: int = 12) -> str:
     clamped = max(0.0, min(1.0, float(fraction)))
     filled = int(round(clamped * width))
     pct = int(round(clamped * 100))
@@ -44,10 +45,10 @@ def render_progress_bar(fraction: float, width: int = 16) -> str:
 
 class StageProgressTracker:
     """
-    EN: Displays concise live progress across pipeline stages with elapsed time, adaptive ETA,
-        and periodic heartbeat updates during long LLM calls.
-    DE: Zeigt kompakten Live-Fortschritt über Pipeline-Phasen mit verstrichener Zeit, adaptiver ETA
-        und periodischem Heartbeat während langer LLM-Aufrufe.
+    EN: Displays concise single-line live progress across pipeline stages with elapsed time,
+        adaptive ETA, and periodic heartbeat updates without wrapping in PowerShell consoles.
+    DE: Zeigt kompakten einzeiligen Live-Fortschritt mit verstrichener Zeit, adaptiver ETA
+        und periodischem Heartbeat ohne Zeilenumbruch in PowerShell-Konsolen.
     """
 
     def __init__(
@@ -56,12 +57,14 @@ class StageProgressTracker:
         stage_keys: List[str],
         timings_path: Optional[Path | str] = None,
         stream: Optional[TextIO] = None,
-        heartbeat_interval: float = 2.5,
+        heartbeat_interval: float = 2.0,
+        max_width: Optional[int] = None,
     ) -> None:
         self.stage_keys = list(stage_keys)
         self.timings_path = Path(timings_path) if timings_path is not None else None
         self.stream = stream if stream is not None else sys.stderr
         self.heartbeat_interval = max(0.5, float(heartbeat_interval))
+        self.max_width = max_width
         self.estimates: Dict[str, float] = self._load_estimates()
         self.actual_durations: Dict[str, float] = {}
 
@@ -74,6 +77,21 @@ class StageProgressTracker:
         self._heartbeat_task: Optional[asyncio.Task[None]] = None
         self._is_tty: bool = bool(getattr(self.stream, "isatty", lambda: False)())
         self._last_line_len: int = 0
+
+    def _terminal_cols(self) -> int:
+        if self.max_width is not None:
+            return max(40, int(self.max_width))
+        try:
+            cols = shutil.get_terminal_size(fallback=(105, 24)).columns
+            return max(50, int(cols) - 2)
+        except Exception:
+            return 103
+
+    def _clamp_line(self, text: str) -> str:
+        limit = self._terminal_cols()
+        if len(text) <= limit:
+            return text
+        return text[: max(10, limit - 3)] + "..."
 
     def _load_estimates(self) -> Dict[str, float]:
         est = dict(DEFAULT_STAGE_ESTIMATES_SEC)
@@ -94,7 +112,7 @@ class StageProgressTracker:
         merged = dict(self.estimates)
         for k, actual in self.actual_durations.items():
             prev = merged.get(k, actual)
-            merged[k] = round((0.4 * prev) + (0.6 * actual), 2)
+            merged[k] = round((0.35 * prev) + (0.65 * actual), 2)
         try:
             self.timings_path.parent.mkdir(parents=True, exist_ok=True)
             self.timings_path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
@@ -105,7 +123,11 @@ class StageProgressTracker:
         now = time.monotonic()
         stage_elapsed = max(0.0, now - self._stage_started_at)
         cur_est = self.estimates.get(self._current_key, 10.0)
-        rem_current = max(1.0, cur_est - stage_elapsed) if stage_elapsed < cur_est else max(2.0, cur_est * 0.25)
+        if stage_elapsed < cur_est:
+            rem_current = max(1.0, cur_est - stage_elapsed)
+        else:
+            overrun = stage_elapsed - cur_est
+            rem_current = max(3.0, min(60.0, 5.0 + overrun * 0.20))
 
         rem_future = 0.0
         for idx in range(self._current_idx + 1, len(self.stage_keys)):
@@ -124,8 +146,9 @@ class StageProgressTracker:
 
     def _emit_line(self, text: str, *, final: bool = False) -> None:
         if self._is_tty:
-            padded = text.ljust(self._last_line_len)
-            self._last_line_len = len(text) if not final else 0
+            clamped = self._clamp_line(text)
+            padded = clamped.ljust(self._last_line_len)
+            self._last_line_len = len(clamped) if not final else 0
             end_char = "\n" if final else "\r"
             self.stream.write(f"{padded}{end_char}")
         else:
@@ -147,7 +170,7 @@ class StageProgressTracker:
             except Exception:
                 pass
         return (
-            f"[{step_num}/{total_steps}] {bar} | {self._current_label} | "
+            f"[{step_num}/{total_steps}] {bar} {self._current_label} | "
             f"прошло: {format_duration(elapsed)} | осталось: ~{format_duration(eta)}{extra}"
         )
 
@@ -193,12 +216,11 @@ class StageProgressTracker:
         total_elapsed = time.monotonic() - self._run_started_at
         total_steps = max(1, len(self.stage_keys))
         step_num = min(total_steps, self._current_idx + 1)
-        done_frac = step_num / total_steps
-        bar = render_progress_bar(done_frac)
+        bar = render_progress_bar(step_num / total_steps)
         suffix = f" ({summary})" if summary else ""
         self._emit_line(
-            f"[{step_num}/{total_steps}] {bar} | OK: {self._current_label}{suffix} | "
-            f"этап: {format_duration(stage_dur)} | всего: {format_duration(total_elapsed)}",
+            f"[{step_num}/{total_steps}] {bar} OK: {self._current_label}{suffix} | "
+            f"{format_duration(stage_dur)} (всего: {format_duration(total_elapsed)})",
             final=True,
         )
 

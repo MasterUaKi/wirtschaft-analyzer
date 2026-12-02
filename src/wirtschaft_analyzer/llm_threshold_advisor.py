@@ -12,11 +12,12 @@ import math
 import os
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence
 import httpx
 
 DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1"
-DEFAULT_ADVISOR_MODEL = "deepseek-v4-pro"
+DEFAULT_ADVISOR_MODEL = "deepseek-reasoner"
+FALLBACK_ADVISOR_MODEL = "deepseek-chat"
 
 
 @dataclass
@@ -56,10 +57,10 @@ def _extract_json_object(raw_text: str) -> Optional[Dict[str, Any]]:
 
 class LLMThresholdAdvisor:
     """
-    EN: Calls DeepSeek (e.g. deepseek-v4-pro) to analyze overconfidence mismatches and recommend
-        an updated `min_calibrated_probability` threshold (such as moving 0.60 into 0.62-0.65).
-    DE: Ruft DeepSeek (z. B. deepseek-v4-pro) auf, um Überkonfidenz-Abweichungen zu analysieren und
-        einen aktualisierten `min_calibrated_probability`-Wert (z. B. 0.60 -> 0.62-0.65) vorzuschlagen.
+    EN: Calls DeepSeek (deepseek-reasoner with fallback to deepseek-chat) to analyze overconfidence
+        mismatches and recommend an updated `min_calibrated_probability` threshold (0.60 -> 0.62-0.65).
+    DE: Ruft DeepSeek (deepseek-reasoner mit Fallback auf deepseek-chat) auf, um Überkonfidenz-Abweichungen
+        zu analysieren und einen aktualisierten `min_calibrated_probability`-Wert (0.60 -> 0.62-0.65) vorzuschlagen.
     """
 
     def __init__(
@@ -68,7 +69,7 @@ class LLMThresholdAdvisor:
         model_name: str = DEFAULT_ADVISOR_MODEL,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
-        timeout_seconds: float = 25.0,
+        timeout_seconds: float = 20.0,
     ) -> None:
         self.model_name = model_name or DEFAULT_ADVISOR_MODEL
         self.api_key = api_key if api_key is not None else os.getenv("DEEPSEEK_API_KEY", "").strip()
@@ -164,45 +165,49 @@ class LLMThresholdAdvisor:
             ensure_ascii=False,
         )
 
-        try:
-            with httpx.Client(timeout=self.timeout_seconds) as client:
-                resp = client.post(
-                    f"{self.base_url}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {self.api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "model": self.model_name,
-                        "messages": [
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": user_payload},
-                        ],
-                        "temperature": 0.1,
-                    },
-                )
-                resp.raise_for_status()
-                body = resp.json()
-                content = str(body["choices"][0]["message"]["content"] or "")
-                parsed = _extract_json_object(content)
-                if parsed is not None and "min_calibrated_probability" in parsed:
-                    suggested = _clamp_prob(float(parsed["min_calibrated_probability"]))
-                    if suggested < current_min_prob:
-                        suggested = _clamp_prob(current_min_prob + 0.02)
-                    reason_text = str(parsed.get("rationale") or "").strip()
-                    return ThresholdAdvice(
-                        min_calibrated_probability=suggested,
-                        rationale=(
-                            f"EN: LLM advisor ({self.model_name}) tuned min_prob from "
-                            f"{current_min_prob:.4f} to {suggested:.4f}: {reason_text} "
-                            f"DE: LLM-Advisor ({self.model_name}) passte min_prob von "
-                            f"{current_min_prob:.4f} auf {suggested:.4f} an."
-                        ),
-                        used_llm=True,
-                        model_name=self.model_name,
+        candidate_models = [self.model_name]
+        if self.model_name != FALLBACK_ADVISOR_MODEL:
+            candidate_models.append(FALLBACK_ADVISOR_MODEL)
+
+        with httpx.Client(timeout=self.timeout_seconds) as client:
+            for candidate_model in candidate_models:
+                try:
+                    resp = client.post(
+                        f"{self.base_url}/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {self.api_key}",
+                            "Content-Type": "application/json",
+                        },
+                        json={
+                            "model": candidate_model,
+                            "messages": [
+                                {"role": "system", "content": system_prompt},
+                                {"role": "user", "content": user_payload},
+                            ],
+                        },
                     )
-        except Exception:
-            pass
+                    resp.raise_for_status()
+                    body = resp.json()
+                    content = str(body["choices"][0]["message"]["content"] or "")
+                    parsed = _extract_json_object(content)
+                    if parsed is not None and "min_calibrated_probability" in parsed:
+                        suggested = _clamp_prob(float(parsed["min_calibrated_probability"]))
+                        if suggested < current_min_prob:
+                            suggested = _clamp_prob(current_min_prob + 0.02)
+                        reason_text = str(parsed.get("rationale") or "").strip()
+                        return ThresholdAdvice(
+                            min_calibrated_probability=suggested,
+                            rationale=(
+                                f"EN: LLM advisor ({candidate_model}) tuned min_prob from "
+                                f"{current_min_prob:.4f} to {suggested:.4f}: {reason_text} "
+                                f"DE: LLM-Advisor ({candidate_model}) passte min_prob von "
+                                f"{current_min_prob:.4f} auf {suggested:.4f} an."
+                            ),
+                            used_llm=True,
+                            model_name=candidate_model,
+                        )
+                except Exception:
+                    continue
 
         return self._deterministic_fallback(
             current_min_prob=current_min_prob,

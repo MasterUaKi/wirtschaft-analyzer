@@ -12,7 +12,7 @@
   "forecasting": {
     "default_horizon_seconds": 86400,
     "enable_semantic_predictor": true,
-    "semantic_model": "deepseek-v4-pro",
+    "semantic_model": "deepseek-reasoner",
     "enable_llm_threshold_tuning": true,
     "min_matched_headlines_for_directional": 3
   },
@@ -46,9 +46,9 @@
   "token_pricing": {
     "eur_per_usd": 0.92,
     "current_model": {
-      "model_name": "deepseek-v4-pro",
-      "input_per_1m_usd": 0.66,
-      "output_per_1m_usd": 1.98
+      "model_name": "deepseek-reasoner",
+      "input_per_1m_usd": 0.55,
+      "output_per_1m_usd": 2.19
     },
     "expensive_openai_model": {
       "model_name": "openai-o1-pro",
