@@ -20,12 +20,13 @@
 - [1. Executive Overview & Closed-Loop Architecture](#1-executive-overview--closed-loop-architecture)
 - [2. Daily Execution Sequence & Skill Lifecycle Diagrams](#2-daily-execution-sequence--skill-lifecycle-diagrams)
 - [3. Configuration Reference & SQLite Persistence Schemas](#3-configuration-reference--sqlite-persistence-schemas)
-- [4. Complete Module, Script & Test AST API Reference](#4-complete-module-script--test-ast-api-reference)
+- [4. Complete Module, Script & Test AST API Reference (Full Multi-Line Docstrings)](#4-complete-module-script--test-ast-api-reference-full-multi-line-docstrings)
 - [5. Diversified 10-Stock DAX & US Portfolio Specification](#5-diversified-10-stock-dax--us-portfolio-specification)
 - [6. Live 10-Stock Portfolio Benchmarks & Adaptive Skill Evolution](#6-live-10-stock-portfolio-benchmarks--adaptive-skill-evolution)
-- [7. Token & Cost Economics Infographic](#7-token--cost-economics-infographic)
-- [8. Chronological Changelog & Release Timeline (`v0.1.0` – `v0.3.6`)](#8-chronological-changelog--release-timeline-v010--v036)
-- [9. Quickstart, CLI Reference & PyCognition Ecosystem](#9-quickstart-cli-reference--pycognition-ecosystem)
+- [7. Detailed Token & Cost Economics Breakdown](#7-detailed-token--cost-economics-breakdown)
+- [8. Real Daily Report Artifacts (`daily_2026-12-02.md` & `daily_2026-12-02.json`)](#8-real-daily-report-artifacts-daily_2026-12-02md--daily_2026-12-02json)
+- [9. Chronological Changelog & Release Timeline (`v0.1.0` – `v0.3.6`)](#9-chronological-changelog--release-timeline-v010--v036)
+- [10. Quickstart, CLI Reference & PyCognition Ecosystem](#10-quickstart-cli-reference--pycognition-ecosystem)
 
 ---
 
@@ -33,11 +34,11 @@
 
 `wirtschaft-analyzer` couples fast deterministic **System 1 skills** (AST-validated Python decision functions executed locally with zero token cost) with deliberative **System 2 reasoning** (target-filtered semantic inference via DeepSeek, probability calibration, monthly retrospective slicing, and automated skill synthesis) on top of [`PyCognition v1.4.9`](https://github.com/MasterUaKi/pycognition):
 
-- **Resilient Dual-Source Ingestion:** Fetches live equity quotes and Google News RSS headlines across **10 DAX and US blue-chip tickers**, healing broken endpoints via Yahoo Finance chart JSON and Stooq CSV fallbacks while persisting verified fallback URLs.
-- **Bitemporal Knowledge Graph:** Stores every price tick and news sentiment item inside `TemporalEventGraph` with strict valid-time and transaction-time tracking.
-- **Calibrated Dual-System Forecasting:** Blends symbolic momentum/shock rules with target-entity filtered `DeepSeekSemanticPredictor` outputs and damps overconfident estimates via `ProbabilityCalibrator`.
-- **Self-Evolving System 1 Skills:** Reconciles prior predictions against observed market moves, diagnoses overconfidence mismatches in `System2RuleSynthesizer`, and synthesizes/activates new skill versions (`v1.1.0 -> v1.2.0 -> v1.3.0`) with tighter embedded `min_prob` guards.
-- **Full Financial & Token Telemetry:** Tracks cumulative daily `17.0 EUR` contributions (`~510 EUR/month` since `2026-11-30`) alongside real-time LLM token consumption and savings relative to both `deepseek-chat` and `openai-o1-pro`.
+- **Resilient Dual-Source Ingestion (`MarketFeedCollector` + `FeedSelfHealingService`):** Fetches live equity quotes and Google News RSS headlines across **10 DAX and US blue-chip tickers**, automatically healing broken endpoints via Yahoo Finance chart JSON and Stooq CSV fallbacks while caching verified fallback URLs on disk.
+- **Bitemporal Knowledge Graph (`TemporalEventGraph`):** Stores every price tick and news sentiment item with strict valid-time vs. transaction-time semantics so retrospective audits never suffer from look-ahead bias.
+- **Calibrated Dual-System Forecasting (`ProbabilityCalibrator` + `DeepSeekSemanticPredictor`):** Blends symbolic momentum/shock rules with target-entity filtered semantic inference and damps overconfident probability estimates based on empirical outcomes.
+- **Self-Evolving System 1 Skills (`VersionedSkillRegistry` + `System2RuleSynthesizer`):** Reconciles prior predictions against observed market moves, diagnoses overconfidence mismatches, and automatically synthesizes/activates new AST-safe skill versions (`v1.1.0 -> v1.2.0 -> v1.3.0`) with tighter embedded `min_prob` guards.
+- **Full Financial & Token Telemetry (`capital_tracker.py` + `token_tracker.py`):** Tracks cumulative daily `17.0 EUR` contributions (`~510 EUR/month` since `2026-11-30`) alongside real-time LLM token consumption and savings relative to both `deepseek-chat` and `openai-o1-pro`.
 
 ```mermaid
 flowchart TB
@@ -250,28 +251,28 @@ stateDiagram-v2
 
 ---
 
-## 4. Complete Module, Script & Test AST API Reference
+## 4. Complete Module, Script & Test AST API Reference (Full Multi-Line Docstrings)
 
-This catalog is automatically extracted via Python `ast` from the repository source tree so every class, method signature, test case, and line metric matches the live codebase:
+Every section below is extracted directly from the repository source files via Python's built-in `ast` module. All module constants, class definitions, method signatures, and bilingual (`EN` / `DE`) multi-line docstrings are preserved verbatim:
 
 ### Core Package (`src/wirtschaft_analyzer/`)
 
-| File | Lines | Classes | Top-Level Functions / Tests |
-| :--- | :---: | :---: | :---: |
-| `src/wirtschaft_analyzer/__init__.py` | 20 | 0 | 0 |
-| `src/wirtschaft_analyzer/capital_tracker.py` | 106 | 0 | 2 |
-| `src/wirtschaft_analyzer/feed_collector.py` | 366 | 1 | 0 |
-| `src/wirtschaft_analyzer/feeds.py` | 302 | 0 | 6 |
-| `src/wirtschaft_analyzer/healing.py` | 349 | 1 | 5 |
-| `src/wirtschaft_analyzer/journal.py` | 385 | 1 | 1 |
-| `src/wirtschaft_analyzer/models.py` | 70 | 4 | 0 |
-| `src/wirtschaft_analyzer/pipeline.py` | 546 | 1 | 0 |
-| `src/wirtschaft_analyzer/reconciliation_engine.py` | 463 | 1 | 0 |
-| `src/wirtschaft_analyzer/retrospective.py` | 283 | 3 | 1 |
-| `src/wirtschaft_analyzer/rule_synthesizer.py` | 450 | 3 | 2 |
-| `src/wirtschaft_analyzer/rules.py` | 76 | 0 | 1 |
-| `src/wirtschaft_analyzer/strategy_signals.py` | 247 | 5 | 1 |
-| `src/wirtschaft_analyzer/token_tracker.py` | 463 | 4 | 1 |
+| File | Lines | Constants | Classes | Top-Level Functions / Tests |
+| :--- | :---: | :---: | :---: | :---: |
+| `src/wirtschaft_analyzer/__init__.py` | 20 | 0 | 0 | 0 |
+| `src/wirtschaft_analyzer/capital_tracker.py` | 106 | 0 | 0 | 2 |
+| `src/wirtschaft_analyzer/feed_collector.py` | 366 | 0 | 1 | 0 |
+| `src/wirtschaft_analyzer/feeds.py` | 302 | 3 | 0 | 6 |
+| `src/wirtschaft_analyzer/healing.py` | 349 | 1 | 1 | 5 |
+| `src/wirtschaft_analyzer/journal.py` | 385 | 0 | 1 | 1 |
+| `src/wirtschaft_analyzer/models.py` | 70 | 0 | 4 | 0 |
+| `src/wirtschaft_analyzer/pipeline.py` | 546 | 0 | 1 | 0 |
+| `src/wirtschaft_analyzer/reconciliation_engine.py` | 463 | 0 | 1 | 0 |
+| `src/wirtschaft_analyzer/retrospective.py` | 283 | 0 | 3 | 1 |
+| `src/wirtschaft_analyzer/rule_synthesizer.py` | 450 | 0 | 3 | 2 |
+| `src/wirtschaft_analyzer/rules.py` | 76 | 0 | 0 | 1 |
+| `src/wirtschaft_analyzer/strategy_signals.py` | 247 | 0 | 5 | 1 |
+| `src/wirtschaft_analyzer/token_tracker.py` | 463 | 12 | 4 | 1 |
 
 #### `src/wirtschaft_analyzer/__init__.py` (`20` lines)
 
@@ -279,13 +280,13 @@ This catalog is automatically extracted via Python `ast` from the repository sou
 #### `src/wirtschaft_analyzer/capital_tracker.py` (`106` lines)
 
 - `def _count_daily_contributions(start_date: date, end_date: date) -> int`
-  - EN: Counts inclusive calendar days in [start_date, end_date] for daily contributions.
-  - DE: Zählt die inklusiven Kalendertage im Zeitraum [start_date, end_date] für tägliche Einlagen.
+  - *EN: Counts inclusive calendar days in [start_date, end_date] for daily contributions.*
+  - *DE: Zählt die inklusiven Kalendertage im Zeitraum [start_date, end_date] für tägliche Einlagen.*
 - `def compute_cumulative_capital_report(*, journal_path: Path | str, start_date: date, as_of_date: Optional[date], daily_contribution_eur: float, max_position_weight: float) -> Dict[str, Any]`
-  - EN: Computes cumulative EUR principal from daily 17 EUR contributions (~500 EUR/month)
-  - and strategy equity from verified decisions in DecisionJournalStore.
-  - DE: Berechnet das kumulierte Kapital aus täglichen 17-EUR-Einlagen (~500 EUR/Monat)
-  - sowie das Strategie-Kapital aus verifizierten Entscheidungen im DecisionJournalStore.
+  - *EN: Computes cumulative EUR principal from daily 17 EUR contributions (~500 EUR/month)*
+  - *and strategy equity from verified decisions in DecisionJournalStore.*
+  - *DE: Berechnet das kumulierte Kapital aus täglichen 17-EUR-Einlagen (~500 EUR/Monat)*
+  - *sowie das Strategie-Kapital aus verifizierten Entscheidungen im DecisionJournalStore.*
 
 #### `src/wirtschaft_analyzer/feed_collector.py` (`366` lines)
 
@@ -299,37 +300,48 @@ This catalog is automatically extracted via Python `ast` from the repository sou
   - `def get_cached_fallback(self, ticker: str, feed_kind: str) -> Optional[str]`
   - `def cache_fallback(self, ticker: str, feed_kind: str, fallback_url: str) -> None`
   - `async def fetch_quote_with_fallback_parsers(self, ticker: str, url: str, client: httpx.AsyncClient) -> Tuple[Optional[QuoteTick], FeedDiagnostic]`
-    - EN: Fetches a quote via fetch_quote_tick_with_diag and falls back to Stooq CSV
+    - *EN: Fetches a quote via fetch_quote_tick_with_diag and falls back to Stooq CSV*
+    - *or Yahoo Finance chart JSON parsing when needed.*
+    - *DE: Ruft einen Kurs über fetch_quote_tick_with_diag ab und nutzt bei Bedarf*
+    - *Stooq-CSV- oder Yahoo-Finance-JSON-Parsing.*
   - `async def heal_failed_feed(self, inst: InstrumentConfig, kind: str, url: str, diag: FeedDiagnostic, client: Optional[httpx.AsyncClient]) -> Optional[Dict[str, Any]]`
-    - EN: Triggers FeedSelfHealingService when a quote or news RSS feed fails or yields no items.
+    - *EN: Triggers FeedSelfHealingService when a quote or news RSS feed fails or yields no items.*
+    - *DE: Löst FeedSelfHealingService aus, wenn ein Kurs- oder News-RSS-Feed fehlschlägt.*
   - `async def ingest_quote(self, tick: QuoteTick) -> str`
   - `async def ingest_news(self, event: NewsEvent) -> str`
   - `async def collect_live_cycle(self) -> Dict[str, int]`
-    - EN: Executes a live collection cycle for quotes and news feeds with cached fallback recovery.
+    - *EN: Executes a live collection cycle for quotes and news feeds with cached fallback recovery.*
+    - *DE: Führt einen Live-Erfassungszyklus für Kurse und News-Feeds mit gecachter Wiederherstellung aus.*
 
 #### `src/wirtschaft_analyzer/feeds.py` (`302` lines)
 
+- **Module Constants:**
+  - `DEFAULT_HEADERS = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) ...`
+  - `POSITIVE_KEYWORDS = {'beat', 'beats', 'surge', 'surges', 'rally', 'profit', 'growth', 'upgrade', 'record', 'strong', ...`
+  - `NEGATIVE_KEYWORDS = {'miss', 'misses', 'drop', 'drops', 'plunge', 'loss', 'losses', 'downgrade', 'cut', 'cuts', 'warn...`
 - `def score_headline_sentiment(headline: str) -> float`
-  - EN: Computes a deterministic lexical sentiment score in [-1.0, 1.0].
-  - DE: Berechnet einen deterministischen lexikalischen Sentiment-Wert in [-1.0, 1.0].
+  - *EN: Computes a deterministic lexical sentiment score in [-1.0, 1.0].*
+  - *DE: Berechnet einen deterministischen lexikalischen Sentiment-Wert in [-1.0, 1.0].*
 - `def parse_stooq_csv(csv_text: str, ticker: str, raw_uri: str, source_id: str) -> Optional[QuoteTick]`
-  - EN: Parses Stooq CSV quote output (`Symbol,Date,Time,Open,High,Low,Close,Volume`).
-  - DE: Parst Stooq-CSV-Kursdaten (`Symbol,Date,Time,Open,High,Low,Close,Volume`).
+  - *EN: Parses Stooq CSV quote output (`Symbol,Date,Time,Open,High,Low,Close,Volume`).*
+  - *DE: Parst Stooq-CSV-Kursdaten (`Symbol,Date,Time,Open,High,Low,Close,Volume`).*
 - `def parse_yahoo_chart_json(json_text: str, ticker: str, raw_uri: str, source_id: str) -> Optional[QuoteTick]`
-  - EN: Parses latest quote from Yahoo Finance v8 chart JSON payload.
-  - DE: Parst den aktuellen Kurs aus einem Yahoo-Finance-v8-Chart-JSON.
+  - *EN: Parses latest quote from Yahoo Finance v8 chart JSON payload.*
+  - *DE: Parst den aktuellen Kurs aus einem Yahoo-Finance-v8-Chart-JSON.*
 - `def parse_rss_headlines(xml_text: str, source_id: str, default_ticker: Optional[str]) -> List[NewsEvent]`
-  - EN: Extracts headlines and links from an RSS/XML news feed.
-  - DE: Extrahiert Schlagzeilen und Links aus einem RSS/XML-Nachrichten-Feed.
+  - *EN: Extracts headlines and links from an RSS/XML news feed.*
+  - *DE: Extrahiert Schlagzeilen und Links aus einem RSS/XML-Nachrichten-Feed.*
 - `async def fetch_quote_tick_with_diag(ticker: str, quote_url: str, client: Optional[httpx.AsyncClient]) -> Tuple[Optional[QuoteTick], FeedDiagnostic]`
-  - EN: Fetches and parses a quote tick from JSON or CSV while returning structured diagnostics.
-  - DE: Ruft einen Kursticker (JSON oder CSV) ab und liefert strukturierte Diagnosedaten.
+  - *EN: Fetches and parses a quote tick from JSON or CSV while returning structured diagnostics.*
+  - *DE: Ruft einen Kursticker (JSON oder CSV) ab und liefert strukturierte Diagnosedaten.*
 - `async def fetch_news_events_with_diag(news_rss_url: str, ticker: Optional[str], source_id: str, client: Optional[httpx.AsyncClient]) -> Tuple[List[NewsEvent], FeedDiagnostic]`
-  - EN: Fetches and parses an RSS news feed while returning structured diagnostics.
-  - DE: Ruft einen RSS-Feed ab und parst ihn inklusive strukturierter Diagnosedaten.
+  - *EN: Fetches and parses an RSS news feed while returning structured diagnostics.*
+  - *DE: Ruft einen RSS-Feed ab und parst ihn inklusive strukturierter Diagnosedaten.*
 
 #### `src/wirtschaft_analyzer/healing.py` (`349` lines)
 
+- **Module Constants:**
+  - `EXCHANGE_SUFFIXES = ('.DE', '.F', '.HM', '.MU', '.BE', '.DU', '.SG', '.PA', '.L', '.TO', '.SW')`
 - **`class FeedSelfHealingService`**
   - *EN: Probes candidate fallback endpoints—including normalized tickers without exchange suffixes*
   - *like .DE—and returns a verified fallback_url when reachable.*
@@ -337,26 +349,31 @@ This catalog is automatically extracted via Python `ast` from the repository sou
   - *wie .DE—und liefert bei Erreichbarkeit eine geprüfte fallback_url.*
   - `def __init__(self, timeout_sec: float) -> None`
   - `def _normalize_ticker_variants(ticker: str) -> List[str]`
-    - EN: Returns ordered ticker variants (raw symbol and base symbol without exchange suffix).
+    - *EN: Returns ordered ticker variants (raw symbol and base symbol without exchange suffix).*
+    - *DE: Liefert sortierte Ticker-Varianten (Original-Symbol und Basis-Symbol ohne Börsen-Suffix).*
   - `def build_candidate_urls(self, ticker: str, feed_kind: str, failed_url: str) -> List[str]`
-    - EN: Builds ordered fallback URLs for a failed quote or news RSS feed.
+    - *EN: Builds ordered fallback URLs for a failed quote or news RSS feed.*
+    - *DE: Erzeugt sortierte Fallback-URLs für einen fehlgeschlagenen Kurs- oder News-RSS-Feed.*
   - `async def heal_feed(self, ticker: str, feed_kind: str, url: str, diagnostic: FeedDiagnostic, client: Optional[httpx.AsyncClient]) -> Dict[str, Any]`
-    - EN: Attempts feed recovery by probing candidate fallback URLs and returning a diagnostic status.
+    - *EN: Attempts feed recovery by probing candidate fallback URLs and returning a diagnostic status.*
+    - *DE: Versucht eine Feed-Wiederherstellung über Fallback-URLs und liefert einen Diagnosestatus.*
   - `async def heal_rss_feed(self, ticker: str, rss_url: str, diagnostic: FeedDiagnostic, client: Optional[httpx.AsyncClient]) -> Dict[str, Any]`
-    - EN: Convenience wrapper for healing a failed news RSS feed.
+    - *EN: Convenience wrapper for healing a failed news RSS feed.*
+    - *DE: Hilfsmethode zur Wiederherstellung eines fehlgeschlagenen News-RSS-Feeds.*
   - `async def heal_quote_feed(self, ticker: str, quote_url: str, diagnostic: FeedDiagnostic, client: Optional[httpx.AsyncClient]) -> Dict[str, Any]`
-    - EN: Convenience wrapper for healing a failed quote feed.
+    - *EN: Convenience wrapper for healing a failed quote feed.*
+    - *DE: Hilfsmethode zur Wiederherstellung eines fehlgeschlagenen Kurs-Feeds.*
 - `def _to_float(val: Any) -> Optional[float]`
 - `def _to_int(val: Any) -> Optional[int]`
 - `def parse_stooq_csv_quote(ticker: str, url: str, text: str) -> Optional[QuoteTick]`
-  - EN: Parses Stooq CSV quote output into a QuoteTick instance.
-  - DE: Parst Stooq-CSV-Kursdaten in eine QuoteTick-Instanz.
+  - *EN: Parses Stooq CSV quote output into a QuoteTick instance.*
+  - *DE: Parst Stooq-CSV-Kursdaten in eine QuoteTick-Instanz.*
 - `def parse_yahoo_chart_quote(ticker: str, url: str, text: str) -> Optional[QuoteTick]`
-  - EN: Parses Yahoo Finance v8 chart JSON payload into a QuoteTick instance.
-  - DE: Parst Yahoo-Finance-v8-Chart-JSON in eine QuoteTick-Instanz.
+  - *EN: Parses Yahoo Finance v8 chart JSON payload into a QuoteTick instance.*
+  - *DE: Parst Yahoo-Finance-v8-Chart-JSON in eine QuoteTick-Instanz.*
 - `def parse_fallback_quote_payload(ticker: str, url: str, text: str) -> Optional[QuoteTick]`
-  - EN: Tries Stooq CSV and Yahoo Finance chart JSON parsers on fallback response text.
-  - DE: Versucht Stooq-CSV- und Yahoo-Finance-JSON-Parser auf den Fallback-Inhalt anzuwenden.
+  - *EN: Tries Stooq CSV and Yahoo Finance chart JSON parsers on fallback response text.*
+  - *DE: Versucht Stooq-CSV- und Yahoo-Finance-JSON-Parser auf den Fallback-Inhalt anzuwenden.*
 
 #### `src/wirtschaft_analyzer/journal.py` (`385` lines)
 
@@ -369,11 +386,14 @@ This catalog is automatically extracted via Python `ast` from the repository sou
   - `def _init_schema(self) -> None`
   - `def _ensure_columns(self) -> None`
   - `def record_decision(self, *, hypothesis_id: str, ticker: str, canonical_id: str, horizon_seconds: int, decision_mode: str, model_or_rule_id: str, baseline_price: float, predicted_direction: str, predicted_delta_pct: float, raw_probability: float, calibrated_probability: float, action_signal: str, signal_reason: str, calibration_bias_applied: float, matched_headlines_count: int, avg_sentiment_score: Optional[float], used_fallback_quote: bool, used_fallback_news: bool, evidence_snapshot: Optional[Dict[str, Any]], decided_at: Optional[datetime]) -> str`
-    - EN: Records a new forecast decision entry if hypothesis_id has not yet been logged.
+    - *EN: Records a new forecast decision entry if hypothesis_id has not yet been logged.*
+    - *DE: Protokolliert eine neue Prognoseentscheidung, sofern hypothesis_id noch nicht erfasst wurde.*
   - `def record_outcome(self, *, hypothesis_id: str, actual_price: float, actual_direction: Optional[str], actual_delta_pct: Optional[float], direction_correct: Optional[bool], brier_score: Optional[float], absolute_error: Optional[float], root_cause: str, healing_action: str, diagnostic_notes: Optional[str], verified_at: Optional[datetime]) -> Optional[str]`
-    - EN: Attaches a verified outcome to the decision matching hypothesis_id and computes signal return.
+    - *EN: Attaches a verified outcome to the decision matching hypothesis_id and computes signal return.*
+    - *DE: Verknüpft das Verifikationsergebnis mit der Entscheidung zur hypothesis_id und berechnet den Signal-Return.*
   - `def list_decisions_with_outcomes(self, *, start_dt: Optional[datetime], end_dt: Optional[datetime], ticker: Optional[str]) -> List[Dict[str, Any]]`
-    - EN: Returns joined decision and outcome rows filtered by optional date window and ticker.
+    - *EN: Returns joined decision and outcome rows filtered by optional date window and ticker.*
+    - *DE: Liefert verknüpfte Entscheidungs- und Ergebnisdatensätze für Zeitraum und optionalen Ticker.*
   - `def close(self) -> None`
 - `def _parse_dt(value: Any) -> Optional[datetime]`
 
@@ -440,13 +460,20 @@ This catalog is automatically extracted via Python `ast` from the repository sou
   - `def register_system1_skill(self, *, version: str, source_code: str, skill_id: Optional[str], entrypoint: str, activate_immediately: bool, retrospective_ref: Optional[str], notes: Optional[str]) -> SkillVersionRecord`
   - `def rollback_system1_skill(self, *, skill_id: Optional[str], target_version: Optional[str], reason: Optional[str]) -> SkillVersionRecord`
   - `def current_ticker_news_stats(self, ticker: str) -> Tuple[int, Optional[float]]`
-    - EN: Computes current matched headline count and average sentiment score for `ticker` from graph nodes.
+    - *EN: Computes current matched headline count and average sentiment score for `ticker` from graph nodes.*
+    - *DE: Berechnet aktuelle Trefferzahl und mittleres Sentiment für `ticker` aus den Graphenknoten.*
   - `def evaluate_signal_with_skill_or_engine(self, *, direction: str, predicted_delta_pct: float, calibrated_probability: float, matched_headlines_count: int, used_fallback: bool, stale_data: bool, ticker: Optional[str], avg_sentiment_score: Optional[float], skill_id: Optional[str]) -> Tuple[SignalEvaluation, Optional[SkillVersionRecord]]`
-    - EN: Evaluates BUY/SELL/HOLD using the active versioned System 1 skill when available,
+    - *EN: Evaluates BUY/SELL/HOLD using the active versioned System 1 skill when available,*
+    - *falling back safely to StrategySignalEngine on missing or failing skills.*
+    - *DE: Bewertet BUY/SELL/HOLD über den aktiven versionierten System-1-Skill mit sicherem*
+    - *Fallback auf StrategySignalEngine bei fehlendem oder fehlerhaftem Skill.*
   - `def log_hypothesis_decision(self, *, hyp: Hypothesis, raw_prob: float, report: CalibrationReport, horizon_seconds: int, decided_at: datetime) -> None`
   - `def _evolve_with_overconfidence_guard(self, *, mismatches: List[MismatchObservation], next_skill_version: str, sid: str, activate_if_improved: bool, rollback_on_regression: bool, retrospective_ref: str) -> EvolutionSynthesisOutcome`
   - `def reconcile_and_evolve(self, *, reference_time: Optional[datetime], next_skill_version: str, evolve_on_mismatch: bool, activate_if_improved: bool, rollback_on_regression: bool, skill_id: Optional[str]) -> Dict[str, Any]`
-    - EN: Reconciles prior decisions against current prices and news sentiment,
+    - *EN: Reconciles prior decisions against current prices and news sentiment,*
+    - *records verified outcomes, and evolves a System 1 skill on discrepancies.*
+    - *DE: Gleicht frühere Entscheidungen mit aktuellen Kursen und News-Sentiment ab,*
+    - *protokolliert Ergebnisse und entwickelt bei Abweichungen einen System-1-Skill weiter.*
 
 #### `src/wirtschaft_analyzer/retrospective.py` (`283` lines)
 
@@ -458,9 +485,11 @@ This catalog is automatically extracted via Python `ast` from the repository sou
   - `def __init__(self, journal: DecisionJournalStore, reports_dir: Path | str) -> None`
   - `def _build_recommendations(self, report: MonthlyRetrospectiveReport, verified_rows: List[Dict[str, Any]]) -> List[str]`
   - `def analyze_period(self, *, days: int, end_time: Optional[datetime], write_files: bool) -> MonthlyRetrospectiveReport`
-    - EN: Computes a retrospective report across the trailing `days` window and optionally saves JSON and MD files.
+    - *EN: Computes a retrospective report across the trailing `days` window and optionally saves JSON and MD files.*
+    - *DE: Berechnet einen Retrospektivbericht über das letzte `days`-Fenster und speichert optional JSON- und MD-Dateien.*
   - `def render_markdown(report: MonthlyRetrospectiveReport) -> str`
-    - EN: Renders a human-readable Markdown summary of a MonthlyRetrospectiveReport.
+    - *EN: Renders a human-readable Markdown summary of a MonthlyRetrospectiveReport.*
+    - *DE: Erzeugt eine lesbare Markdown-Zusammenfassung eines MonthlyRetrospectiveReport.*
 - `def _compute_slice_metrics(slice_key: str, rows: List[Dict[str, Any]]) -> SliceMetrics`
 
 #### `src/wirtschaft_analyzer/rule_synthesizer.py` (`450` lines)
@@ -476,23 +505,31 @@ This catalog is automatically extracted via Python `ast` from the repository sou
   - *aus Monatsretrospektiven und Überkonfidenz-Abweichungen.*
   - `def __init__(self, base_config: Optional[StrategyConfig], artifacts_dir: Optional[Path | str]) -> None`
   - `def render_system1_skill_code(*, min_calibrated_probability: float, min_matched_headlines: int, sentiment_shift_threshold: float, block_fallback_signals: bool) -> str`
-    - EN: Generates AST-safe executable Python source code for System 1 embedding `min_prob` gating.
+    - *EN: Generates AST-safe executable Python source code for System 1 embedding `min_prob` gating.*
+    - *DE: Erzeugt AST-sicheren Python-Quellcode für System 1 inklusive `min_prob`-Wahrscheinlichkeitsschwelle.*
   - `def detect_overconfidence_mismatches(observations: Sequence[Any], *, current_min_prob: float) -> List[Dict[str, Any]]`
-    - EN: Filters mismatch observations where directional forecasts failed despite high calibrated probability.
+    - *EN: Filters mismatch observations where directional forecasts failed despite high calibrated probability.*
+    - *DE: Filtert Abweichungen heraus, bei denen Richtungsprognosen trotz hoher kalibrierter Wahrscheinlichkeit fehlgingen.*
   - `def synthesize_skill_from_mismatches(self, observations: Sequence[Any], *, current_min_prob: Optional[float], current_min_headlines: Optional[int], current_shift_threshold: float, block_fallback_signals: bool, rule_id: str, rule_version: str) -> Optional[System1RuleSpec]`
-    - EN: Synthesizes an updated System1RuleSpec and executable `run_system1(ctx)` code when
+    - *EN: Synthesizes an updated System1RuleSpec and executable `run_system1(ctx)` code when*
+    - *overconfident probability mismatches are detected; returns None if no overconfidence is found.*
+    - *DE: Synthetisiert eine aktualisierte System1RuleSpec samt ausführbarem `run_system1(ctx)`-Code bei*
+    - *Überkonfidenz-Abweichungen; gibt None zurück, falls keine Überkonfidenz vorliegt.*
   - `def synthesize_from_report(self, report: MonthlyRetrospectiveReport, *, rule_id: str, rule_version: str, write_artifact: bool) -> RuleSynthesisResult`
-    - EN: Builds a System1RuleSpec (including executable System 1 skill source code) and merged config
+    - *EN: Builds a System1RuleSpec (including executable System 1 skill source code) and merged config*
+    - *dictionary from a MonthlyRetrospectiveReport.*
+    - *DE: Erstellt aus einem MonthlyRetrospectiveReport eine System1RuleSpec (samt ausführbarem Skill-Code)*
+    - *und ein aktualisiertes Config-Dict.*
 - `def _clamp(value: float, low: float, high: float) -> float`
 - `def extract_min_prob_from_skill_code(source_code: str) -> Optional[float]`
-  - EN: Extracts `min_prob = <float>` from an existing System 1 skill source string if present.
-  - DE: Liest `min_prob = <float>` aus dem Quellcode eines bestehenden System-1-Skills aus.
+  - *EN: Extracts `min_prob = <float>` from an existing System 1 skill source string if present.*
+  - *DE: Liest `min_prob = <float>` aus dem Quellcode eines bestehenden System-1-Skills aus.*
 
 #### `src/wirtschaft_analyzer/rules.py` (`76` lines)
 
 - `def sentiment_momentum_rule(ctx: PredictionContext, horizon_seconds: int) -> Optional[Hypothesis]`
-  - EN: Evaluates sentiment scores from related graph nodes and transition deltas against current price.
-  - DE: Bewertet Sentiment-Werte aus verknüpften Graphenknoten und Deltas gegen den aktuellen Kurs.
+  - *EN: Evaluates sentiment scores from related graph nodes and transition deltas against current price.*
+  - *DE: Bewertet Sentiment-Werte aus verknüpften Graphenknoten und Deltas gegen den aktuellen Kurs.*
 
 #### `src/wirtschaft_analyzer/strategy_signals.py` (`247` lines)
 
@@ -508,13 +545,27 @@ This catalog is automatically extracted via Python `ast` from the repository sou
   - `def __init__(self, config: Optional[StrategyConfig]) -> None`
   - `def from_json_file(cls, config_path: Path | str) -> 'StrategySignalEngine'`
   - `def evaluate(self, *, direction: str, predicted_delta_pct: float, calibrated_probability: float, matched_headlines_count: int, used_fallback: bool, stale_data: bool, ticker: Optional[str]) -> SignalEvaluation`
-    - EN: Computes an analytical BUY, SELL, or HOLD evaluation with an explicit rationale.
+    - *EN: Computes an analytical BUY, SELL, or HOLD evaluation with an explicit rationale.*
+    - *DE: Berechnet eine analytische BUY-, SELL- oder HOLD-Bewertung mit nachvollziehbarer Begründung.*
 - `def load_strategy_config(config_path: Optional[Path | str]) -> StrategyConfig`
-  - EN: Loads StrategyConfig from config/strategy_and_retrospective.json or returns defaults if absent.
-  - DE: Lädt StrategyConfig aus config/strategy_and_retrospective.json oder nutzt Standardwerte.
+  - *EN: Loads StrategyConfig from config/strategy_and_retrospective.json or returns defaults if absent.*
+  - *DE: Lädt StrategyConfig aus config/strategy_and_retrospective.json oder nutzt Standardwerte.*
 
 #### `src/wirtschaft_analyzer/token_tracker.py` (`463` lines)
 
+- **Module Constants:**
+  - `DEFAULT_CURRENT_MODEL = 'deepseek-chat'`
+  - `DEFAULT_CURRENT_INPUT_PER_1M_USD = 0.27`
+  - `DEFAULT_CURRENT_OUTPUT_PER_1M_USD = 1.1`
+  - `DEFAULT_EXPENSIVE_OPENAI_MODEL = 'openai-o1-pro'`
+  - `DEFAULT_EXPENSIVE_INPUT_PER_1M_USD = 150.0`
+  - `DEFAULT_EXPENSIVE_OUTPUT_PER_1M_USD = 600.0`
+  - `DEFAULT_EUR_PER_USD = 0.92`
+  - `AVG_SYS2_PROMPT_TOKENS_PER_CALL = 680`
+  - `AVG_SYS2_COMPLETION_TOKENS_PER_CALL = 140`
+  - `NAIVE_LLM_BASE_PROMPT_TOKENS_PER_STOCK = 3600`
+  - `NAIVE_LLM_COMPLETION_TOKENS_PER_STOCK = 450`
+  - `TOKENS_PER_UNFILTERED_HEADLINE = 28`
 - **`class ModelPricing`**
   - *EN: Per-million-token USD pricing for input and output tokens.*
   - *DE: USD-Preise pro Million Eingabe- und Ausgabe-Tokens.*
@@ -538,141 +589,164 @@ This catalog is automatically extracted via Python `ast` from the repository sou
   - `def _estimate_cycle_savings(*, decisions_total: int, sys1_decisions: int, sys2_decisions: int, ingested_news_count: int, actual_prompt_tokens: int, actual_completion_tokens: int) -> Dict[str, int]`
   - `def record_run(self, *, run_date: str, model_name: str, decisions_total: int, sys1_decisions: int, sys2_decisions: int, ingested_news_count: int, prompt_tokens: int, completion_tokens: int, recorded_at: Optional[datetime], source: str) -> int`
   - `def backfill_from_journal_if_empty(self, journal_path: Path | str, *, model_name: str) -> int`
-    - EN: Reconstructs prior runs from decision_journal.db if token_runs is empty so cumulative
+    - *EN: Reconstructs prior runs from decision_journal.db if token_runs is empty so cumulative*
+    - *metrics include all historical runs since day 1.*
+    - *DE: Rekonstruiert frühere Läufe aus decision_journal.db, falls token_runs leer ist, damit*
+    - *kumulative Kennzahlen ab Tag 1 erfasst sind.*
   - `def build_cumulative_report(self, *, current_pricing: Optional[ModelPricing], expensive_openai_pricing: Optional[ModelPricing], eur_per_usd: float) -> Dict[str, Any]`
   - `def close(self) -> None`
 - `def load_token_pricing_config(config_path: Optional[Path | str], raw_config: Optional[Dict[str, Any]]) -> TokenPricingConfig`
-  - EN: Reads the `token_pricing` section from strategy JSON config with safe built-in defaults.
-  - DE: Liest den Abschnitt `token_pricing` aus der Strategie-JSON-Konfiguration mit sicheren Standardwerten.
+  - *EN: Reads the `token_pricing` section from strategy JSON config with safe built-in defaults.*
+  - *DE: Liest den Abschnitt `token_pricing` aus der Strategie-JSON-Konfiguration mit sicheren Standardwerten.*
 
-### Automation Scripts (`scripts/`)
+### Automation & Documentation Scripts (`scripts/`)
 
-| File | Lines | Classes | Top-Level Functions / Tests |
-| :--- | :---: | :---: | :---: |
-| `scripts/run_daily.py` | 326 | 0 | 7 |
-| `scripts/update_readme.py` | 540 | 0 | 9 |
+| File | Lines | Constants | Classes | Top-Level Functions / Tests |
+| :--- | :---: | :---: | :---: | :---: |
+| `scripts/run_daily.py` | 326 | 1 | 0 | 7 |
+| `scripts/update_readme.py` | 787 | 2 | 0 | 14 |
 
 #### `scripts/run_daily.py` (`326` lines)
 
+- **Module Constants:**
+  - `DEFAULT_SYSTEM1_SKILL_ID = 'sys1_market_signal_skill'`
 - `def _parse_iso_date(raw: str) -> date`
 - `def _load_strategy_raw(path: str | Path) -> Dict[str, Any]`
 - `def _parse_semver_tuple(raw: str) -> Optional[Tuple[int, int, int]]`
 - `def _resolve_next_skill_version(pipe: MarketForecastPipeline, requested_version: str) -> str`
-  - EN: Auto-increments the minor version above the highest registered System 1 skill
-  - (e.g. 1.1.0 -> 1.2.0 -> 1.3.0) unless an explicit version is passed via CLI.
-  - DE: Erhöht die Minor-Version automatisch über den höchsten registrierten System-1-Skill
-  - (z. B. 1.1.0 -> 1.2.0 -> 1.3.0), sofern keine explizite Version per CLI übergeben wurde.
+  - *EN: Auto-increments the minor version above the highest registered System 1 skill*
+  - *(e.g. 1.1.0 -> 1.2.0 -> 1.3.0) unless an explicit version is passed via CLI.*
+  - *DE: Erhöht die Minor-Version automatisch über den höchsten registrierten System-1-Skill*
+  - *(z. B. 1.1.0 -> 1.2.0 -> 1.3.0), sofern keine explizite Version per CLI übergeben wurde.*
 - `def _render_markdown_summary(payload: Dict[str, Any]) -> str`
 - `async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]`
 - `def main() -> None`
 
-#### `scripts/update_readme.py` (`540` lines)
+#### `scripts/update_readme.py` (`787` lines)
 
+- **Module Constants:**
+  - `MANAGED_START = '<!-- WIRTSCHAFT_ANALYZER_README_START -->'`
+  - `MANAGED_END = '<!-- WIRTSCHAFT_ANALYZER_README_END -->'`
 - `def audit_readme(content: str) -> List[str]`
+  - *EN: Inspects existing README.md text and reports missing sections or outdated version references.*
+  - *DE: Analysiert den bestehenden README.md-Text und meldet fehlende Abschnitte oder veraltete Versionen.*
 - `def _format_fn_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str`
+  - *EN: Renders a complete typed Python function or method signature from its AST node.*
+  - *DE: Formatiert eine vollständige typisierte Python-Funktions- oder Methodensignatur aus dem AST-Knoten.*
+- `def _render_multiline_docstring(doc: Optional[str], indent: str) -> List[str]`
+  - *EN: Formats all non-empty lines of a multi-line docstring (EN & DE) as clean nested Markdown bullets.*
+  - *DE: Formatiert alle nicht-leeren Zeilen eines mehrzeiligen Docstrings (EN & DE) als verschachtelte Markdown-Punkte.*
+- `def _extract_module_constants(tree: ast.Module) -> List[Tuple[str, str]]`
+  - *EN: Extracts top-level UPPER_CASE module constants and their literal/expression representations.*
+  - *DE: Extrahiert Konstanten auf Modulebene (GROSSBUCHSTABEN) samt ihren Werten.*
 - `def _build_ast_api_catalog(repo_root: Path) -> str`
+  - *EN: Walks src/, scripts/, and tests/ to build a complete AST-verified reference with full multi-line docstrings.*
+  - *DE: Durchsucht src/, scripts/ und tests/ und erstellt eine vollständige AST-Referenz mit mehrzeiligen Docstrings.*
 - `def _build_overview_and_diagrams() -> str`
 - `def _build_configs_and_schemas(repo_root: Path) -> str`
-- `def _build_benchmarks_changelog_and_cli() -> str`
+- `def _build_portfolio_and_benchmarks() -> str`
+- `def _build_token_economics_deep_dive() -> str`
+- `def _build_daily_report_examples() -> str`
+- `def _build_changelog_cli_and_ecosystem() -> str`
 - `def build_full_readme(repo_root: Path) -> str`
 - `def update_readme(repo_root: Path, readme_rel: str, dry_run: bool) -> Tuple[Path, List[str], int]`
 - `def main() -> None`
 
-### Verification Test Suites (`tests/`)
+### Verification & Regression Test Suites (`tests/`)
 
-| File | Lines | Classes | Top-Level Functions / Tests |
-| :--- | :---: | :---: | :---: |
-| `tests/test_feed_healing.py` | 193 | 0 | 2 |
-| `tests/test_reconcile_and_skills.py` | 300 | 0 | 4 |
-| `tests/test_rule_synthesizer_overconfidence.py` | 143 | 0 | 2 |
-| `tests/test_run_daily_versioning.py` | 60 | 0 | 2 |
-| `tests/test_strategy_and_retrospective.py` | 345 | 0 | 5 |
-| `tests/test_token_tracker.py` | 202 | 0 | 4 |
+| File | Lines | Constants | Classes | Top-Level Functions / Tests |
+| :--- | :---: | :---: | :---: | :---: |
+| `tests/test_feed_healing.py` | 193 | 0 | 0 | 2 |
+| `tests/test_reconcile_and_skills.py` | 300 | 0 | 0 | 4 |
+| `tests/test_rule_synthesizer_overconfidence.py` | 143 | 0 | 0 | 2 |
+| `tests/test_run_daily_versioning.py` | 60 | 0 | 0 | 2 |
+| `tests/test_strategy_and_retrospective.py` | 345 | 0 | 0 | 5 |
+| `tests/test_token_tracker.py` | 202 | 0 | 0 | 4 |
 
 #### `tests/test_feed_healing.py` (`193` lines)
 
 - `def test_parse_fallback_quote_payload_stooq_and_yahoo() -> None`
-  - EN: Verifies Stooq CSV and Yahoo Finance chart JSON fallback quote parsing and invalid payloads.
-  - DE: Prüft Stooq-CSV- und Yahoo-Finance-JSON-Parsing für Fallback-Kurse sowie ungültige Eingaben.
+  - *EN: Verifies Stooq CSV and Yahoo Finance chart JSON fallback quote parsing and invalid payloads.*
+  - *DE: Prüft Stooq-CSV- und Yahoo-Finance-JSON-Parsing für Fallback-Kurse sowie ungültige Eingaben.*
 - `async def test_market_feed_collector_fallback_cache_and_healing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None`
-  - EN: Verifies primary quote failure falls back to Stooq CSV, caches the working URL,
-  - reuses cache on the next cycle, and ingests matching news events.
-  - DE: Prüft Fallback auf Stooq-CSV bei fehlerhaftem Primärkurs, Caching der URL,
-  - Wiederverwendung im Folgezyklus sowie Aufnahme passender News-Ereignisse.
+  - *EN: Verifies primary quote failure falls back to Stooq CSV, caches the working URL,*
+  - *reuses cache on the next cycle, and ingests matching news events.*
+  - *DE: Prüft Fallback auf Stooq-CSV bei fehlerhaftem Primärkurs, Caching der URL,*
+  - *Wiederverwendung im Folgezyklus sowie Aufnahme passender News-Ereignisse.*
 
 #### `tests/test_reconcile_and_skills.py` (`300` lines)
 
 - `def _create_offline_pipeline(tmp_path: Path, subdir: str) -> MarketForecastPipeline`
 - `def test_register_rollback_and_fallback_of_system1_skill(tmp_path: Path) -> None`
-  - EN: Verifies System 1 skill registration, AST guard, version rollback, and safe fallback on runtime error.
-  - DE: Prüft Registrierung, AST-Schutz, Rollback und sicheren Fallback bei Laufzeitfehlern in System-1-Skills.
+  - *EN: Verifies System 1 skill registration, AST guard, version rollback, and safe fallback on runtime error.*
+  - *DE: Prüft Registrierung, AST-Schutz, Rollback und sicheren Fallback bei Laufzeitfehlern in System-1-Skills.*
 - `async def test_reconcile_and_evolve_detects_mismatch_and_activates_skill(tmp_path: Path) -> None`
-  - EN: Reconciles yesterday's bullish forecast against today's price drop and negative news,
-  - verifies journal outcome update, and checks evolved System 1 skill activation.
-  - DE: Gleicht gestrige bullische Prognose mit heutigem Kursrückgang und negativen News ab,
-  - prüft Journal-Aktualisierung und Aktivierung des weiterentwickelten System-1-Skills.
+  - *EN: Reconciles yesterday's bullish forecast against today's price drop and negative news,*
+  - *verifies journal outcome update, and checks evolved System 1 skill activation.*
+  - *DE: Gleicht gestrige bullische Prognose mit heutigem Kursrückgang und negativen News ab,*
+  - *prüft Journal-Aktualisierung und Aktivierung des weiterentwickelten System-1-Skills.*
 - `async def test_reconcile_and_evolve_skips_evolution_when_forecast_confirmed(tmp_path: Path) -> None`
-  - EN: Verifies reconcile_and_evolve() records a positive outcome without synthesizing a new skill
-  - when yesterday's BUY forecast matches today's +2.0% price move.
-  - DE: Prüft, dass reconcile_and_evolve() ein positives Ergebnis ohne unnötige Skill-Synthese
-  - protokolliert, wenn die gestrige BUY-Prognose durch +2,0 % Kursanstieg bestätigt wurde.
+  - *EN: Verifies reconcile_and_evolve() records a positive outcome without synthesizing a new skill*
+  - *when yesterday's BUY forecast matches today's +2.0% price move.*
+  - *DE: Prüft, dass reconcile_and_evolve() ein positives Ergebnis ohne unnötige Skill-Synthese*
+  - *protokolliert, wenn die gestrige BUY-Prognose durch +2,0 % Kursanstieg bestätigt wurde.*
 
 #### `tests/test_rule_synthesizer_overconfidence.py` (`143` lines)
 
 - `def test_rule_synthesizer_raises_embedded_min_prob_and_blocks_overconfident_signals() -> None`
-  - EN: Verifies RuleSynthesizer detects overconfident mismatches, raises `min_prob` in generated
-  - `run_system1(ctx)` code, and forces HOLD when calibrated_probability falls below the new threshold.
-  - DE: Prüft, dass RuleSynthesizer Überkonfidenz-Abweichungen erkennt, `min_prob` im generierten
-  - `run_system1(ctx)`-Code anhebt und HOLD ausgibt, wenn die Wahrscheinlichkeit darunter liegt.
+  - *EN: Verifies RuleSynthesizer detects overconfident mismatches, raises `min_prob` in generated*
+  - *`run_system1(ctx)` code, and forces HOLD when calibrated_probability falls below the new threshold.*
+  - *DE: Prüft, dass RuleSynthesizer Überkonfidenz-Abweichungen erkennt, `min_prob` im generierten*
+  - *`run_system1(ctx)`-Code anhebt und HOLD ausgibt, wenn die Wahrscheinlichkeit darunter liegt.*
 - `def test_reconcile_and_evolve_updates_skill_code_min_prob_on_overconfidence(tmp_path: Path) -> None`
-  - EN: End-to-end check that reconcile_and_evolve embeds a higher `min_prob` into the newly
-  - activated System 1 skill version when high-probability decisions miss.
-  - DE: End-to-End-Prüfung, dass reconcile_and_evolve bei fehlgeschlagenen Hochwahrscheinlichkeits-Prognosen
-  - ein höheres `min_prob` in die neu aktivierte System-1-Skill-Version einbettet.
+  - *EN: End-to-end check that reconcile_and_evolve embeds a higher `min_prob` into the newly*
+  - *activated System 1 skill version when high-probability decisions miss.*
+  - *DE: End-to-End-Prüfung, dass reconcile_and_evolve bei fehlgeschlagenen Hochwahrscheinlichkeits-Prognosen*
+  - *ein höheres `min_prob` in die neu aktivierte System-1-Skill-Version einbettet.*
 
 #### `tests/test_run_daily_versioning.py` (`60` lines)
 
 - `def test_resolve_next_skill_version_auto_increments_and_respects_override(tmp_path: Path) -> None`
-  - EN: Verifies _resolve_next_skill_version returns 1.1.0 when empty, increments to 1.2.0
-  - after 1.1.0 is registered, and honors explicit CLI overrides.
-  - DE: Prüft, dass _resolve_next_skill_version bei leerer Registry 1.1.0 liefert, nach 1.1.0
-  - auf 1.2.0 hochzählt und explizite CLI-Vorgaben respektiert.
+  - *EN: Verifies _resolve_next_skill_version returns 1.1.0 when empty, increments to 1.2.0*
+  - *after 1.1.0 is registered, and honors explicit CLI overrides.*
+  - *DE: Prüft, dass _resolve_next_skill_version bei leerer Registry 1.1.0 liefert, nach 1.1.0*
+  - *auf 1.2.0 hochzählt und explizite CLI-Vorgaben respektiert.*
 - `def test_strategy_config_loads_tightened_thresholds() -> None`
-  - EN: Verifies config/strategy_and_retrospective.json has the tightened v0.3.6 signal_policy thresholds.
-  - DE: Prüft, dass config/strategy_and_retrospective.json die geschärften v0.3.6-Schwellenwerte enthält.
+  - *EN: Verifies config/strategy_and_retrospective.json has the tightened v0.3.6 signal_policy thresholds.*
+  - *DE: Prüft, dass config/strategy_and_retrospective.json die geschärften v0.3.6-Schwellenwerte enthält.*
 
 #### `tests/test_strategy_and_retrospective.py` (`345` lines)
 
 - `def _make_config(tmp_path: Path) -> Path`
 - `def test_strategy_signal_engine_buy_sell_hold(tmp_path: Path) -> None`
-  - EN: Verifies BUY, SELL, and HOLD classification across probability, delta, headline, and fallback guards.
-  - DE: Prüft BUY-, SELL- und HOLD-Klassifikation anhand Wahrscheinlichkeit, Delta, Schlagzeilen und Fallback.
+  - *EN: Verifies BUY, SELL, and HOLD classification across probability, delta, headline, and fallback guards.*
+  - *DE: Prüft BUY-, SELL- und HOLD-Klassifikation anhand Wahrscheinlichkeit, Delta, Schlagzeilen und Fallback.*
 - `def test_journal_and_monthly_retrospective_metrics(tmp_path: Path) -> None`
-  - EN: Verifies decision recording, outcome verification, conditional signal return, and retrospective report files.
-  - DE: Prüft Entscheidungsprotokollierung, Verifikation, bedingte Signalrendite und Retrospektivberichte.
+  - *EN: Verifies decision recording, outcome verification, conditional signal return, and retrospective report files.*
+  - *DE: Prüft Entscheidungsprotokollierung, Verifikation, bedingte Signalrendite und Retrospektivberichte.*
 - `def test_synthesizer_and_pipeline_synthesize_system1_rule(tmp_path: Path) -> None`
-  - EN: Verifies System2RuleSynthesizer tightening on poor accuracy/negative BUY return and
-  - MarketForecastPipeline.synthesize_system1_rule() config persistence and live update.
-  - DE: Prüft System2RuleSynthesizer bei schwacher Trefferquote/negativer BUY-Rendite sowie
-  - Persistenz und Live-Aktualisierung über MarketForecastPipeline.synthesize_system1_rule().
+  - *EN: Verifies System2RuleSynthesizer tightening on poor accuracy/negative BUY return and*
+  - *MarketForecastPipeline.synthesize_system1_rule() config persistence and live update.*
+  - *DE: Prüft System2RuleSynthesizer bei schwacher Trefferquote/negativer BUY-Rendite sowie*
+  - *Persistenz und Live-Aktualisierung über MarketForecastPipeline.synthesize_system1_rule().*
 - `def _write_empty_watchlist(tmp_path: Path) -> Path`
 
 #### `tests/test_token_tracker.py` (`202` lines)
 
 - `def test_load_token_pricing_config_from_json_and_fallback(tmp_path: Path) -> None`
-  - EN: Verifies token_pricing loading from strategy JSON and fallback defaults when file is missing.
-  - DE: Prüft das Laden von token_pricing aus der Strategie-JSON sowie Standardwerte bei fehlender Datei.
+  - *EN: Verifies token_pricing loading from strategy JSON and fallback defaults when file is missing.*
+  - *DE: Prüft das Laden von token_pricing aus der Strategie-JSON sowie Standardwerte bei fehlender Datei.*
 - `def test_token_tracker_cumulative_spent_and_savings_math(tmp_path: Path) -> None`
-  - EN: Verifies cumulative token accounting, System 1 + System 2 savings, and cost comparison
-  - between current model and most expensive OpenAI model.
-  - DE: Prüft kumulative Token-Erfassung, System-1/2-Einsparungen und Kostenvergleich zwischen
-  - aktuellem Modell und teuerstem OpenAI-Modell.
+  - *EN: Verifies cumulative token accounting, System 1 + System 2 savings, and cost comparison*
+  - *between current model and most expensive OpenAI model.*
+  - *DE: Prüft kumulative Token-Erfassung, System-1/2-Einsparungen und Kostenvergleich zwischen*
+  - *aktuellem Modell und teuerstem OpenAI-Modell.*
 - `def test_token_tracker_backfills_from_existing_decision_journal(tmp_path: Path) -> None`
-  - EN: Verifies historical decisions in decision_journal.db are backfilled once when token_ledger.db is new.
-  - DE: Prüft, dass historische Entscheidungen aus decision_journal.db einmalig in token_ledger.db übernommen werden.
+  - *EN: Verifies historical decisions in decision_journal.db are backfilled once when token_ledger.db is new.*
+  - *DE: Prüft, dass historische Entscheidungen aus decision_journal.db einmalig in token_ledger.db übernommen werden.*
 - `async def test_deepseek_usage_interceptor_captures_api_tokens(monkeypatch: pytest.MonkeyPatch) -> None`
-  - EN: Verifies DeepSeekUsageInterceptor extracts exact prompt_tokens and completion_tokens from mocked responses.
-  - DE: Prüft, dass DeepSeekUsageInterceptor exakte Prompt- und Completion-Tokens aus gemockten Antworten erfasst.
+  - *EN: Verifies DeepSeekUsageInterceptor extracts exact prompt_tokens and completion_tokens from mocked responses.*
+  - *DE: Prüft, dass DeepSeekUsageInterceptor exakte Prompt- und Completion-Tokens aus gemockten Antworten erfasst.*
 
 ---
 
@@ -697,7 +771,7 @@ This catalog is automatically extracted via Python `ast` from the repository sou
 
 ### Synthesized System 1 Skill Progression (`v1.1.0 -> v1.2.0 -> v1.3.0`)
 
-When `SkillReconciliationManager.reconcile_and_evolve()` detected directional misses at `calibrated_probability = 0.62`, `System2RuleSynthesizer.synthesize_skill_from_mismatches()` automatically synthesized and activated **`sys1_market_signal_skill v1.3.0`** (`sha256: e314d998e07c...`) with an embedded `min_prob = 0.6500` guard that immediately gated 5 borderline `0.62` entries into `HOLD`:
+When `SkillReconciliationManager.reconcile_and_evolve()` detected directional misses at `calibrated_probability = 0.62`, `System2RuleSynthesizer.synthesize_skill_from_mismatches()` automatically synthesized and activated **`sys1_market_signal_skill v1.3.0`** (`sha256: e314d998e07c...`) with an embedded `min_prob = 0.6500` guard that immediately gated 5 borderline `0.62` entries (`ALV.DE`, `DTE.DE`, `MBG.DE`, `NVDA.US`, `AMZN.US`) into defensive `HOLD`:
 
 ```python
 def run_system1(ctx):
@@ -727,9 +801,32 @@ def run_system1(ctx):
 
 ---
 
-## 7. Token & Cost Economics Infographic
+## 7. Detailed Token & Cost Economics Breakdown
 
-Across **6 cumulative runs** (`65` total decisions: `38` System 1 + `27` target-filtered System 2) recorded through `2026-12-02`, the hybrid architecture eliminated **76.57%** of naive pure-LLM token consumption:
+### How Token Telemetry & Savings Are Computed (`src/wirtschaft_analyzer/token_tracker.py`)
+
+1. **Exact HTTP Interception (`DeepSeekUsageInterceptor`):** Wraps `httpx.AsyncClient.send` during `pipe.generate_hypotheses()` to capture the exact `usage.prompt_tokens` and `usage.completion_tokens` returned by the LLM API (with an automatic byte-length fallback if an endpoint omits `usage`).
+2. **Historical Journal Backfill (`backfill_from_journal_if_empty`):** On first run on an existing `data/` directory, reconstructs prior runs from `decision_journal.db` by separating `system1_symbolic` (zero LLM tokens) from `system2_semantic` decisions so cumulative totals reflect the entire history from day one.
+3. **Naive Pure-LLM Baseline vs. Hybrid Savings Model:**
+   - For $N$ evaluated instruments and $H$ ingested RSS headlines per cycle ($H / N$ headlines per instrument), a naive pure-LLM pipeline without System 1 or ticker-level filtering sends:
+     $$T_{\text{baseline, prompt}} = N \cdot \max\left(3600,\; \lfloor H / N \rfloor \times 28\right), \qquad T_{\text{baseline, completion}} = N \cdot 450$$
+   - **System 1 Token Savings (`tokens_saved_by_system1`):** Every decision resolved directly by symbolic rules or versioned System 1 Python skills avoids an entire LLM round-trip.
+   - **System 2 Filtering Savings (`tokens_saved_by_system2_filtering`):** Even when System 2 semantic inference runs, `DeepSeekSemanticPredictor` sends only headlines matched to the target ticker rather than the full cross-market RSS stream.
+4. **Dual-Tariff Valuation (`ModelPricing`):** Every run compares actual spend against both the active model tariff (`deepseek-chat`: `$0.27 / 1M` prompt, `$1.10 / 1M` completion) and the most expensive OpenAI flagship model (`openai-o1-pro`: `$150.00 / 1M` prompt, `$600.00 / 1M` completion), converted to EUR via `eur_per_usd = 0.92`.
+
+### Three-Group Cumulative Summary (`6` Recorded Runs Through `2026-12-02`)
+
+| Reporting Group | Metric | Verified Cumulative Value |
+| :--- | :--- | :--- |
+| **Group 1: Total Spent Since Start** | Active model | `deepseek-chat` (`$0.27` in / `$1.10` out per 1M tokens) |
+| **Group 1: Total Spent Since Start** | Prompt / Completion / Total tokens spent | `53,243` / `8,439` / **`61,682` tokens** |
+| **Group 1: Total Spent Since Start** | Money spent on tokens (USD / EUR) | **`$0.023659 USD`** (**`0.021766 EUR`**) |
+| **Group 2: Saved via System 1 + System 2** | Decisions breakdown (`65` total) | `38` System 1 (0 tokens) + `27` target-filtered System 2 |
+| **Group 2: Saved via System 1 + System 2** | Tokens saved (`System 1` + `System 2 filtering`) | **`201,568` tokens** (`114,358` Sys 1 + `87,210` Sys 2; **76.57%** reduction vs. `263,250` baseline) |
+| **Group 2: Saved via System 1 + System 2** | Money saved at current model (`deepseek-chat`) | **`$0.071696 USD`** (**`0.065961 EUR`**) |
+| **Group 3: Saved vs. Expensive OpenAI** | Reference flagship model | `openai-o1-pro` (`$150.00` in / `$600.00` out per 1M tokens) |
+| **Group 3: Saved vs. Expensive OpenAI** | Naive `openai-o1-pro` baseline cost | `$52.6500 USD` (`48.4380 EUR`) |
+| **Group 3: Saved vs. Expensive OpenAI** | Net money saved vs. `openai-o1-pro` | **`$52.6263 USD`** (**`48.4162 EUR`**) |
 
 ```text
 +------------------------------------------------------------------------------------------+
@@ -747,7 +844,147 @@ Across **6 cumulative runs** (`65` total decisions: `38` System 1 + `27` target-
 
 ---
 
-## 8. Chronological Changelog & Release Timeline (`v0.1.0` – `v0.3.6`)
+## 8. Real Daily Report Artifacts (`daily_2026-12-02.md` & `daily_2026-12-02.json`)
+
+Every execution of `scripts/run_daily.py` writes both a human-readable Markdown report and a machine-readable JSON payload into `data/live_10_stocks/daily_reports/`. Below is the verified output from `2026-12-02`:
+
+### Example Markdown Report (`data/live_10_stocks/daily_reports/daily_2026-12-02.md`)
+
+```markdown
+# Daily Strategy, Capital & Token Economics Report (2026-12-02)
+
+- **Data dir:** `data\live_10_stocks`
+- **Quotes / News ingested:** `10` / `850`
+- **Reconciled / Mismatches:** `28` / `12`
+- **Skill evolution target / activated:** `1.3.0` -> `1.3.0` (`True`)
+- **New hypotheses:** `9`
+
+## Cumulative Capital (Daily 17 EUR)
+
+- **Contribution days:** `3` (from `2026-11-30`)
+- **Principal (EUR):** `51.00`
+- **Current equity (EUR):** `50.85`
+- **Strategy PnL (EUR):** `-0.15` (`-0.29%` ROI)
+- **Hit rate / Actionable signals:** `25.00%` / `22`
+
+## Token & Cost Economics (Cumulative Since Start)
+
+- **Total tokens spent (`deepseek-chat`):** `61682` (`prompt=53243`, `completion=8439`)
+- **Money spent on tokens:** `$0.0237` (`0.0218 EUR`)
+- **Tokens saved via System 1 + System 2:** `201568` (`System 1=114358`, `System 2 filtering=87210`)
+- **Money saved (current model `deepseek-chat`):** `$0.0717` (`0.0660 EUR`)
+- **Money saved vs. most expensive OpenAI (`openai-o1-pro`):** `$52.63` (`48.42 EUR`)
+
+## Signals Generated
+
+- `hyp_514211fa7e6164f85206` (SAP.DE): **HOLD** — system1_skill_confirmed
+- `hyp_7f9290d3522e0de09854` (SIE.DE): **HOLD** — system1_skill_confirmed
+- `hyp_7f074e3e5a5ff3ab3c90` (ALV.DE): **HOLD** — system1_skill_overconfidence_prob_guard
+- `hyp_e9e530f1970b0d74d9ef` (DTE.DE): **HOLD** — system1_skill_overconfidence_prob_guard
+- `hyp_7af408b9f61c74f04d4f` (MBG.DE): **HOLD** — system1_skill_overconfidence_prob_guard
+- `hyp_76b263dc2f48bdebca17` (NVDA.US): **HOLD** — system1_skill_overconfidence_prob_guard
+- `hyp_39f40565bea48c646a1a` (MSFT.US): **HOLD** — system1_skill_confirmed
+- `hyp_31f87d07d7be97b58183` (AAPL.US): **HOLD** — system1_skill_confirmed
+- `hyp_c1c439823d3aaa281d10` (AMZN.US): **HOLD** — system1_skill_overconfidence_prob_guard
+
+> Analytical research output only; not investment advice.
+```
+
+### Example JSON Report Structure (`data/live_10_stocks/daily_reports/daily_2026-12-02.json`)
+
+```json
+{
+  "version": "0.3.6",
+  "generated_at": "2026-12-02T08:41:27.553173+00:00",
+  "as_of_date": "2026-12-02",
+  "data_dir": "data\\live_10_stocks",
+  "collection": {
+    "quotes_ingested": 10,
+    "news_ingested": 850,
+    "healing_attempts": 0,
+    "healed_retries": 0,
+    "cached_hits": 0
+  },
+  "reconciliation": {
+    "reconciled_count": 28,
+    "mismatch_count": 12,
+    "target_skill_version": "1.3.0",
+    "evolved_version": "1.3.0",
+    "evolution_activated": true
+  },
+  "new_hypotheses_count": 9,
+  "capital": {
+    "as_of_date": "2026-12-02",
+    "start_date": "2026-11-30",
+    "contribution_mode": "daily",
+    "daily_contribution_eur": 17.0,
+    "approx_30d_contribution_eur": 510.0,
+    "contribution_days": 3,
+    "principal_eur": 51.0,
+    "current_equity_eur": 50.85,
+    "strategy_pnl_eur": -0.15,
+    "roi_pct": -0.29,
+    "verified_decisions": 28,
+    "actionable_signals": 22,
+    "hit_rate_pct": 25.0,
+    "raw_signal_return_pct_sum": -3.0317,
+    "per_ticker_return_pct": {
+      "AAPL.US": 0.0,
+      "ALV.DE": -0.4919,
+      "AMZN.US": 1.4455,
+      "DTE.DE": -0.0365,
+      "MBG.DE": 0.0383,
+      "MSFT.US": -2.4097,
+      "NVDA.US": -2.7008,
+      "SAP.DE": 0.1263,
+      "SIE.DE": 0.9971,
+      "JNJ.US": 0.0
+    }
+  },
+  "token_economics": {
+    "runs_recorded": 6,
+    "first_run_date": "2026-12-01",
+    "last_run_date": "2026-12-02",
+    "eur_per_usd": 0.92,
+    "spent_since_start": {
+      "current_model": "deepseek-chat",
+      "prompt_tokens_spent": 53243,
+      "completion_tokens_spent": 8439,
+      "total_tokens_spent": 61682,
+      "money_spent_usd": 0.023659,
+      "money_spent_eur": 0.021766
+    },
+    "saved_with_sys1_sys2_current_model": {
+      "current_model": "deepseek-chat",
+      "decisions_total": 65,
+      "sys1_decisions": 38,
+      "sys2_decisions": 27,
+      "tokens_saved_total": 201568,
+      "tokens_saved_by_system1": 114358,
+      "tokens_saved_by_system2_filtering": 87210,
+      "naive_baseline_tokens": 263250,
+      "money_saved_usd": 0.071696,
+      "money_saved_eur": 0.065961
+    },
+    "saved_with_most_expensive_openai": {
+      "reference_model": "openai-o1-pro",
+      "pricing_per_1m_usd": {
+        "input": 150.0,
+        "output": 600.0
+      },
+      "naive_openai_cost_usd": 52.65,
+      "naive_openai_cost_eur": 48.438,
+      "money_saved_usd": 52.6263,
+      "money_saved_eur": 48.4162
+    },
+    "pricing_config_source": "config/strategy_and_retrospective.json"
+  }
+}
+```
+
+---
+
+## 9. Chronological Changelog & Release Timeline (`v0.1.0` – `v0.3.6`)
 
 ```mermaid
 timeline
@@ -762,8 +999,8 @@ timeline
 
 | Version | Release Date | Detailed Engineering Changes |
 | :--- | :--- | :--- |
-| **`v0.3.6`** | `2026-12-02` | Implemented `TokenEconomicsTracker` and `DeepSeekUsageInterceptor` (`src/wirtschaft_analyzer/token_tracker.py`) with declarative `token_pricing` and `capital_plan` sections in `config/strategy_and_retrospective.json`. Tightened `signal_policy` thresholds (`min_calibrated_probability=0.62`, `min_buy_delta_pct=0.80`, `max_sell_delta_pct=-0.80`, `min_matched_headlines=25`). Added automatic minor skill version incrementing (`1.1.0 -> 1.2.0 -> 1.3.0`) in `scripts/run_daily.py` and dynamic overconfidence `min_prob` synthesis in `System2RuleSynthesizer` (`system1_skill_overconfidence_prob_guard`). Expanded offline test suite to **16/16 passing tests**. |
-| **`v0.3.6`** | `2026-12-01` | Refactored monolithic pipeline into dedicated modules (`feed_collector.py`, `reconciliation_engine.py`, `pipeline.py`). Expanded watchlist from 3 to **10 diversified DAX & US stocks** (`SAP.DE`, `SIE.DE`, `ALV.DE`, `DTE.DE`, `MBG.DE`, `NVDA.US`, `MSFT.US`, `AAPL.US`, `AMZN.US`, `JNJ.US`). Added `scripts/run_daily.py` for single-command daily ingestion, reconciliation, and `17.0 EUR/day` cumulative capital reporting (`max_position_weight=0.10`). |
+| **`v0.3.6`** | `2026-12-02` | Implemented `TokenEconomicsTracker` and `DeepSeekUsageInterceptor` (`src/wirtschaft_analyzer/token_tracker.py`) with declarative `token_pricing` and `capital_plan` sections in `config/strategy_and_retrospective.json`. Tightened `signal_policy` thresholds (`min_calibrated_probability=0.62`, `min_buy_delta_pct=0.80`, `max_sell_delta_pct=-0.80`, `min_matched_headlines=25`). Added automatic minor skill version incrementing (`1.1.0 -> 1.2.0 -> 1.3.0`) in `scripts/run_daily.py` and dynamic overconfidence `min_prob` code synthesis in `System2RuleSynthesizer` (`system1_skill_overconfidence_prob_guard`). Expanded offline test suite to **16/16 passing tests**. |
+| **`v0.3.6`** | `2026-12-01` | Refactored monolithic pipeline into dedicated modules (`feed_collector.py`, `reconciliation_engine.py`, `pipeline.py`). Expanded watchlist from 3 to **10 diversified DAX & US stocks** (`SAP.DE`, `SIE.DE`, `ALV.DE`, `DTE.DE`, `MBG.DE`, `NVDA.US`, `MSFT.US`, `AAPL.US`, `AMZN.US`, `JNJ.US`). Added `scripts/run_daily.py` for single-command daily ingestion, reconciliation, and `17.0 EUR/day` cumulative capital reports (`max_position_weight=0.10`). |
 | **`v0.3.2`** | `2026-12-01` | Integrated `PyCognition v1.4.9` `VersionedSkillRegistry` and `SkillEvolutionEngine` for AST-guarded System 1 skill execution, deterministic rollback, and inter-run mismatch evolution (`reconcile_and_evolve()`). Added `capital_tracker.py` and verified fallback URL caching. |
 | **`v0.3.0`** | `2026-11-30` | Introduced `StrategySignalEngine` (`BUY` / `SELL` / `HOLD` gating), SQLite `DecisionJournalStore`, `MonthlyRetrospectiveAnalyzer` (30-day accuracy, Brier lift, root-cause & slice attribution), and `System2RuleSynthesizer`. Started daily `17.0 EUR` (`~510 EUR/30d`) cumulative capital tracking. |
 | **`v0.2.0`** | `2026-11-29` | Added `FeedSelfHealingService` (`healing.py`) for automatic quote/RSS endpoint recovery, wired `ProbabilityCalibrator` and `HypothesisEvaluator`, and launched initial 3-stock live tracking. |
@@ -771,7 +1008,7 @@ timeline
 
 ---
 
-## 9. Quickstart, CLI Reference & PyCognition Ecosystem
+## 10. Quickstart, CLI Reference & PyCognition Ecosystem
 
 ### CLI Flags for `scripts/run_daily.py`
 

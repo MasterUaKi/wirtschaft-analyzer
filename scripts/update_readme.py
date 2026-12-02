@@ -2,8 +2,10 @@
 # Version: 0.3.6 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Audits README.md and generates an exhaustive 1,500+ line project manual with Mermaid/ASCII infographics & AST API docs.
-# DE: Prüft README.md und erzeugt ein umfassendes 1.500+-Zeilen-Handbuch mit Mermaid-/ASCII-Infografiken & AST-API-Doku.
+# EN: Audits README.md and generates an exhaustive multi-thousand-line manual with infographics,
+#     full multi-line AST docstrings, real JSON/Markdown daily report examples, and token economics.
+# DE: Prüft README.md und erzeugt ein umfassendes Handbuch mit Infografiken, mehrzeiligen AST-Docstrings,
+#     realen JSON-/Markdown-Tagesberichten und detaillierter Token-Ökonomie.
 
 from __future__ import annotations
 
@@ -13,13 +15,17 @@ import json
 import re
 from pathlib import Path
 from textwrap import dedent
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 MANAGED_START = "<!-- WIRTSCHAFT_ANALYZER_README_START -->"
 MANAGED_END = "<!-- WIRTSCHAFT_ANALYZER_README_END -->"
 
 
 def audit_readme(content: str) -> List[str]:
+    """
+    EN: Inspects existing README.md text and reports missing sections or outdated version references.
+    DE: Analysiert den bestehenden README.md-Text und meldet fehlende Abschnitte oder veraltete Versionen.
+    """
     findings: List[str] = []
     old_versions = sorted(set(re.findall(r"\bv?0\.3\.[0-5]\b", content)))
     if old_versions:
@@ -28,7 +34,9 @@ def audit_readme(content: str) -> List[str]:
     markers = [
         ("```mermaid", "Mermaid architecture, sequence, state & timeline diagrams"),
         ("TokenEconomicsTracker", "Token & cost economics module documentation"),
+        ("DeepSeekUsageInterceptor", "Real-time HTTP token usage interception documentation"),
         ("synthesize_skill_from_mismatches", "Overconfidence min_prob skill code adaptation"),
+        ("Daily Strategy, Capital & Token Economics Report (2026-12-02)", "Real Markdown & JSON daily report examples"),
         ("NVDA.US", "10-stock DAX & US diversified portfolio table"),
         ("CREATE TABLE IF NOT EXISTS token_runs", "SQLite DDL schemas for journal & token ledger"),
         ("pycognition", "PyCognition core framework reference"),
@@ -40,11 +48,15 @@ def audit_readme(content: str) -> List[str]:
             findings.append(f"Added missing documentation block: {label}")
 
     if not findings:
-        findings.append("All v0.3.6 sections present; refreshing full manual and AST API catalog.")
+        findings.append("All v0.3.6 sections present; refreshing full manual and multi-line AST API catalog.")
     return findings
 
 
 def _format_fn_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+    """
+    EN: Renders a complete typed Python function or method signature from its AST node.
+    DE: Formatiert eine vollständige typisierte Python-Funktions- oder Methodensignatur aus dem AST-Knoten.
+    """
     prefix = "async def " if isinstance(node, ast.AsyncFunctionDef) else "def "
     parts: List[str] = []
     all_args = list(node.args.posonlyargs) + list(node.args.args)
@@ -52,32 +64,79 @@ def _format_fn_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
         ann = f": {ast.unparse(arg.annotation)}" if arg.annotation is not None else ""
         parts.append(f"{arg.arg}{ann}")
     if node.args.vararg is not None:
-        parts.append(f"*{node.args.vararg.arg}")
+        v_ann = f": {ast.unparse(node.args.vararg.annotation)}" if node.args.vararg.annotation is not None else ""
+        parts.append(f"*{node.args.vararg.arg}{v_ann}")
     elif node.args.kwonlyargs:
         parts.append("*")
     for kw in node.args.kwonlyargs:
         ann = f": {ast.unparse(kw.annotation)}" if kw.annotation is not None else ""
         parts.append(f"{kw.arg}{ann}")
     if node.args.kwarg is not None:
-        parts.append(f"**{node.args.kwarg.arg}")
+        k_ann = f": {ast.unparse(node.args.kwarg.annotation)}" if node.args.kwarg.annotation is not None else ""
+        parts.append(f"**{node.args.kwarg.arg}{k_ann}")
     ret = f" -> {ast.unparse(node.returns)}" if node.returns is not None else ""
     return f"{prefix}{node.name}({', '.join(parts)}){ret}"
 
 
+def _render_multiline_docstring(doc: Optional[str], indent: str = "  ") -> List[str]:
+    """
+    EN: Formats all non-empty lines of a multi-line docstring (EN & DE) as clean nested Markdown bullets.
+    DE: Formatiert alle nicht-leeren Zeilen eines mehrzeiligen Docstrings (EN & DE) als verschachtelte Markdown-Punkte.
+    """
+    if not doc:
+        return []
+    cleaned_lines = [line.strip() for line in doc.strip().splitlines() if line.strip()]
+    return [f"{indent}- *{line}*" for line in cleaned_lines]
+
+
+def _extract_module_constants(tree: ast.Module) -> List[Tuple[str, str]]:
+    """
+    EN: Extracts top-level UPPER_CASE module constants and their literal/expression representations.
+    DE: Extrahiert Konstanten auf Modulebene (GROSSBUCHSTABEN) samt ihren Werten.
+    """
+    constants: List[Tuple[str, str]] = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id.isupper() and not target.id.startswith("_"):
+                    try:
+                        val_repr = ast.unparse(node.value)
+                    except Exception:
+                        val_repr = "..."
+                    if len(val_repr) > 100:
+                        val_repr = val_repr[:97] + "..."
+                    constants.append((target.id, val_repr))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if node.target.id.isupper() and not node.target.id.startswith("_") and node.value is not None:
+                try:
+                    val_repr = ast.unparse(node.value)
+                except Exception:
+                    val_repr = "..."
+                if len(val_repr) > 100:
+                    val_repr = val_repr[:97] + "..."
+                constants.append((node.target.id, val_repr))
+    return constants
+
+
 def _build_ast_api_catalog(repo_root: Path) -> str:
+    """
+    EN: Walks src/, scripts/, and tests/ to build a complete AST-verified reference with full multi-line docstrings.
+    DE: Durchsucht src/, scripts/ und tests/ und erstellt eine vollständige AST-Referenz mit mehrzeiligen Docstrings.
+    """
     groups = [
         ("Core Package (`src/wirtschaft_analyzer/`)", sorted((repo_root / "src" / "wirtschaft_analyzer").glob("*.py"))),
-        ("Automation Scripts (`scripts/`)", sorted((repo_root / "scripts").glob("*.py"))),
-        ("Verification Test Suites (`tests/`)", sorted((repo_root / "tests").glob("*.py"))),
+        ("Automation & Documentation Scripts (`scripts/`)", sorted((repo_root / "scripts").glob("*.py"))),
+        ("Verification & Regression Test Suites (`tests/`)", sorted((repo_root / "tests").glob("*.py"))),
     ]
     out: List[str] = [
         "---",
         "",
-        "## 4. Complete Module, Script & Test AST API Reference",
+        "## 4. Complete Module, Script & Test AST API Reference (Full Multi-Line Docstrings)",
         "",
-        "This catalog is automatically extracted via Python `ast` from the repository source tree so every class, method signature, test case, and line metric matches the live codebase:",
+        "Every section below is extracted directly from the repository source files via Python's built-in `ast` module. All module constants, class definitions, method signatures, and bilingual (`EN` / `DE`) multi-line docstrings are preserved verbatim:",
         "",
     ]
+
     for group_title, files in groups:
         out.append(f"### {group_title}")
         out.append("")
@@ -85,50 +144,53 @@ def _build_ast_api_catalog(repo_root: Path) -> str:
             out.append("- *No Python files discovered in this directory during generation.*")
             out.append("")
             continue
-        out.append("| File | Lines | Classes | Top-Level Functions / Tests |")
-        out.append("| :--- | :---: | :---: | :---: |")
+
+        out.append("| File | Lines | Constants | Classes | Top-Level Functions / Tests |")
+        out.append("| :--- | :---: | :---: | :---: | :---: |")
         parsed_files = []
         for fpath in files:
             src = fpath.read_text(encoding="utf-8")
             line_cnt = len(src.splitlines())
             tree = ast.parse(src, filename=str(fpath))
+            consts = _extract_module_constants(tree)
             classes = [n for n in tree.body if isinstance(n, ast.ClassDef)]
             funcs = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
             rel_name = fpath.relative_to(repo_root).as_posix()
-            out.append(f"| `{rel_name}` | {line_cnt} | {len(classes)} | {len(funcs)} |")
-            parsed_files.append((rel_name, line_cnt, tree, classes, funcs))
+            out.append(f"| `{rel_name}` | {line_cnt} | {len(consts)} | {len(classes)} | {len(funcs)} |")
+            parsed_files.append((rel_name, line_cnt, tree, consts, classes, funcs))
         out.append("")
 
-        for rel_name, line_cnt, tree, classes, funcs in parsed_files:
+        for rel_name, line_cnt, tree, consts, classes, funcs in parsed_files:
             out.append(f"#### `{rel_name}` (`{line_cnt}` lines)")
             out.append("")
             mod_doc = ast.get_docstring(tree)
             if mod_doc:
-                out.append(f"> {mod_doc.splitlines()[0]}")
+                for dline in mod_doc.strip().splitlines():
+                    if dline.strip():
+                        out.append(f"> {dline.strip()}")
                 out.append("")
+
+            if consts:
+                out.append("- **Module Constants:**")
+                for cname, cval in consts:
+                    out.append(f"  - `{cname} = {cval}`")
+
             for cls in classes:
                 bases = [ast.unparse(b) for b in cls.bases]
                 base_str = f"({', '.join(bases)})" if bases else ""
                 out.append(f"- **`class {cls.name}{base_str}`**")
-                cls_doc = ast.get_docstring(cls)
-                if cls_doc:
-                    for dline in cls_doc.splitlines():
-                        if dline.strip():
-                            out.append(f"  - *{dline.strip()}*")
+                out.extend(_render_multiline_docstring(ast.get_docstring(cls), indent="  "))
                 for item in cls.body:
                     if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         out.append(f"  - `{_format_fn_signature(item)}`")
-                        mdoc = ast.get_docstring(item)
-                        if mdoc:
-                            out.append(f"    - {mdoc.splitlines()[0].strip()}")
+                        out.extend(_render_multiline_docstring(ast.get_docstring(item), indent="    "))
+
             for fn in funcs:
                 out.append(f"- `{_format_fn_signature(fn)}`")
-                fdoc = ast.get_docstring(fn)
-                if fdoc:
-                    for dline in fdoc.splitlines():
-                        if dline.strip():
-                            out.append(f"  - {dline.strip()}")
+                out.extend(_render_multiline_docstring(ast.get_docstring(fn), indent="  "))
+
             out.append("")
+
     return "\n".join(out).strip()
 
 
@@ -155,12 +217,13 @@ def _build_overview_and_diagrams() -> str:
         - [1. Executive Overview & Closed-Loop Architecture](#1-executive-overview--closed-loop-architecture)
         - [2. Daily Execution Sequence & Skill Lifecycle Diagrams](#2-daily-execution-sequence--skill-lifecycle-diagrams)
         - [3. Configuration Reference & SQLite Persistence Schemas](#3-configuration-reference--sqlite-persistence-schemas)
-        - [4. Complete Module, Script & Test AST API Reference](#4-complete-module-script--test-ast-api-reference)
+        - [4. Complete Module, Script & Test AST API Reference (Full Multi-Line Docstrings)](#4-complete-module-script--test-ast-api-reference-full-multi-line-docstrings)
         - [5. Diversified 10-Stock DAX & US Portfolio Specification](#5-diversified-10-stock-dax--us-portfolio-specification)
         - [6. Live 10-Stock Portfolio Benchmarks & Adaptive Skill Evolution](#6-live-10-stock-portfolio-benchmarks--adaptive-skill-evolution)
-        - [7. Token & Cost Economics Infographic](#7-token--cost-economics-infographic)
-        - [8. Chronological Changelog & Release Timeline (`v0.1.0` – `v0.3.6`)](#8-chronological-changelog--release-timeline-v010--v036)
-        - [9. Quickstart, CLI Reference & PyCognition Ecosystem](#9-quickstart-cli-reference--pycognition-ecosystem)
+        - [7. Detailed Token & Cost Economics Breakdown](#7-detailed-token--cost-economics-breakdown)
+        - [8. Real Daily Report Artifacts (`daily_2026-12-02.md` & `daily_2026-12-02.json`)](#8-real-daily-report-artifacts-daily_2026-12-02md--daily_2026-12-02json)
+        - [9. Chronological Changelog & Release Timeline (`v0.1.0` – `v0.3.6`)](#9-chronological-changelog--release-timeline-v010--v036)
+        - [10. Quickstart, CLI Reference & PyCognition Ecosystem](#10-quickstart-cli-reference--pycognition-ecosystem)
 
         ---
 
@@ -168,11 +231,11 @@ def _build_overview_and_diagrams() -> str:
 
         `wirtschaft-analyzer` couples fast deterministic **System 1 skills** (AST-validated Python decision functions executed locally with zero token cost) with deliberative **System 2 reasoning** (target-filtered semantic inference via DeepSeek, probability calibration, monthly retrospective slicing, and automated skill synthesis) on top of [`PyCognition v1.4.9`](https://github.com/MasterUaKi/pycognition):
 
-        - **Resilient Dual-Source Ingestion:** Fetches live equity quotes and Google News RSS headlines across **10 DAX and US blue-chip tickers**, healing broken endpoints via Yahoo Finance chart JSON and Stooq CSV fallbacks while persisting verified fallback URLs.
-        - **Bitemporal Knowledge Graph:** Stores every price tick and news sentiment item inside `TemporalEventGraph` with strict valid-time and transaction-time tracking.
-        - **Calibrated Dual-System Forecasting:** Blends symbolic momentum/shock rules with target-entity filtered `DeepSeekSemanticPredictor` outputs and damps overconfident estimates via `ProbabilityCalibrator`.
-        - **Self-Evolving System 1 Skills:** Reconciles prior predictions against observed market moves, diagnoses overconfidence mismatches in `System2RuleSynthesizer`, and synthesizes/activates new skill versions (`v1.1.0 -> v1.2.0 -> v1.3.0`) with tighter embedded `min_prob` guards.
-        - **Full Financial & Token Telemetry:** Tracks cumulative daily `17.0 EUR` contributions (`~510 EUR/month` since `2026-11-30`) alongside real-time LLM token consumption and savings relative to both `deepseek-chat` and `openai-o1-pro`.
+        - **Resilient Dual-Source Ingestion (`MarketFeedCollector` + `FeedSelfHealingService`):** Fetches live equity quotes and Google News RSS headlines across **10 DAX and US blue-chip tickers**, automatically healing broken endpoints via Yahoo Finance chart JSON and Stooq CSV fallbacks while caching verified fallback URLs on disk.
+        - **Bitemporal Knowledge Graph (`TemporalEventGraph`):** Stores every price tick and news sentiment item with strict valid-time vs. transaction-time semantics so retrospective audits never suffer from look-ahead bias.
+        - **Calibrated Dual-System Forecasting (`ProbabilityCalibrator` + `DeepSeekSemanticPredictor`):** Blends symbolic momentum/shock rules with target-entity filtered semantic inference and damps overconfident probability estimates based on empirical outcomes.
+        - **Self-Evolving System 1 Skills (`VersionedSkillRegistry` + `System2RuleSynthesizer`):** Reconciles prior predictions against observed market moves, diagnoses overconfidence mismatches, and automatically synthesizes/activates new AST-safe skill versions (`v1.1.0 -> v1.2.0 -> v1.3.0`) with tighter embedded `min_prob` guards.
+        - **Full Financial & Token Telemetry (`capital_tracker.py` + `token_tracker.py`):** Tracks cumulative daily `17.0 EUR` contributions (`~510 EUR/month` since `2026-11-30`) alongside real-time LLM token consumption and savings relative to both `deepseek-chat` and `openai-o1-pro`.
 
         ```mermaid
         flowchart TB
@@ -342,7 +405,7 @@ def _build_configs_and_schemas(repo_root: Path) -> str:
     ).strip()
 
 
-def _build_benchmarks_changelog_and_cli() -> str:
+def _build_portfolio_and_benchmarks() -> str:
     return dedent(
         """
         ---
@@ -368,7 +431,7 @@ def _build_benchmarks_changelog_and_cli() -> str:
 
         ### Synthesized System 1 Skill Progression (`v1.1.0 -> v1.2.0 -> v1.3.0`)
 
-        When `SkillReconciliationManager.reconcile_and_evolve()` detected directional misses at `calibrated_probability = 0.62`, `System2RuleSynthesizer.synthesize_skill_from_mismatches()` automatically synthesized and activated **`sys1_market_signal_skill v1.3.0`** (`sha256: e314d998e07c...`) with an embedded `min_prob = 0.6500` guard that immediately gated 5 borderline `0.62` entries into `HOLD`:
+        When `SkillReconciliationManager.reconcile_and_evolve()` detected directional misses at `calibrated_probability = 0.62`, `System2RuleSynthesizer.synthesize_skill_from_mismatches()` automatically synthesized and activated **`sys1_market_signal_skill v1.3.0`** (`sha256: e314d998e07c...`) with an embedded `min_prob = 0.6500` guard that immediately gated 5 borderline `0.62` entries (`ALV.DE`, `DTE.DE`, `MBG.DE`, `NVDA.US`, `AMZN.US`) into defensive `HOLD`:
 
         ```python
         def run_system1(ctx):
@@ -395,12 +458,41 @@ def _build_benchmarks_changelog_and_cli() -> str:
                     return {'signal': 'HOLD', 'reason': 'system1_skill_bullish_sentiment_reversal'}
             return {'signal': sig, 'reason': 'system1_skill_confirmed'}
         ```
+        """
+    ).strip()
 
+
+def _build_token_economics_deep_dive() -> str:
+    return dedent(
+        """
         ---
 
-        ## 7. Token & Cost Economics Infographic
+        ## 7. Detailed Token & Cost Economics Breakdown
 
-        Across **6 cumulative runs** (`65` total decisions: `38` System 1 + `27` target-filtered System 2) recorded through `2026-12-02`, the hybrid architecture eliminated **76.57%** of naive pure-LLM token consumption:
+        ### How Token Telemetry & Savings Are Computed (`src/wirtschaft_analyzer/token_tracker.py`)
+
+        1. **Exact HTTP Interception (`DeepSeekUsageInterceptor`):** Wraps `httpx.AsyncClient.send` during `pipe.generate_hypotheses()` to capture the exact `usage.prompt_tokens` and `usage.completion_tokens` returned by the LLM API (with an automatic byte-length fallback if an endpoint omits `usage`).
+        2. **Historical Journal Backfill (`backfill_from_journal_if_empty`):** On first run on an existing `data/` directory, reconstructs prior runs from `decision_journal.db` by separating `system1_symbolic` (zero LLM tokens) from `system2_semantic` decisions so cumulative totals reflect the entire history from day one.
+        3. **Naive Pure-LLM Baseline vs. Hybrid Savings Model:**
+           - For $N$ evaluated instruments and $H$ ingested RSS headlines per cycle ($H / N$ headlines per instrument), a naive pure-LLM pipeline without System 1 or ticker-level filtering sends:
+             $$T_{\\text{baseline, prompt}} = N \\cdot \\max\\left(3600,\\; \\lfloor H / N \\rfloor \\times 28\\right), \\qquad T_{\\text{baseline, completion}} = N \\cdot 450$$
+           - **System 1 Token Savings (`tokens_saved_by_system1`):** Every decision resolved directly by symbolic rules or versioned System 1 Python skills avoids an entire LLM round-trip.
+           - **System 2 Filtering Savings (`tokens_saved_by_system2_filtering`):** Even when System 2 semantic inference runs, `DeepSeekSemanticPredictor` sends only headlines matched to the target ticker rather than the full cross-market RSS stream.
+        4. **Dual-Tariff Valuation (`ModelPricing`):** Every run compares actual spend against both the active model tariff (`deepseek-chat`: `$0.27 / 1M` prompt, `$1.10 / 1M` completion) and the most expensive OpenAI flagship model (`openai-o1-pro`: `$150.00 / 1M` prompt, `$600.00 / 1M` completion), converted to EUR via `eur_per_usd = 0.92`.
+
+        ### Three-Group Cumulative Summary (`6` Recorded Runs Through `2026-12-02`)
+
+        | Reporting Group | Metric | Verified Cumulative Value |
+        | :--- | :--- | :--- |
+        | **Group 1: Total Spent Since Start** | Active model | `deepseek-chat` (`$0.27` in / `$1.10` out per 1M tokens) |
+        | **Group 1: Total Spent Since Start** | Prompt / Completion / Total tokens spent | `53,243` / `8,439` / **`61,682` tokens** |
+        | **Group 1: Total Spent Since Start** | Money spent on tokens (USD / EUR) | **`$0.023659 USD`** (**`0.021766 EUR`**) |
+        | **Group 2: Saved via System 1 + System 2** | Decisions breakdown (`65` total) | `38` System 1 (0 tokens) + `27` target-filtered System 2 |
+        | **Group 2: Saved via System 1 + System 2** | Tokens saved (`System 1` + `System 2 filtering`) | **`201,568` tokens** (`114,358` Sys 1 + `87,210` Sys 2; **76.57%** reduction vs. `263,250` baseline) |
+        | **Group 2: Saved via System 1 + System 2** | Money saved at current model (`deepseek-chat`) | **`$0.071696 USD`** (**`0.065961 EUR`**) |
+        | **Group 3: Saved vs. Expensive OpenAI** | Reference flagship model | `openai-o1-pro` (`$150.00` in / `$600.00` out per 1M tokens) |
+        | **Group 3: Saved vs. Expensive OpenAI** | Naive `openai-o1-pro` baseline cost | `$52.6500 USD` (`48.4380 EUR`) |
+        | **Group 3: Saved vs. Expensive OpenAI** | Net money saved vs. `openai-o1-pro` | **`$52.6263 USD`** (**`48.4162 EUR`**) |
 
         ```text
         +------------------------------------------------------------------------------------------+
@@ -415,10 +507,162 @@ def _build_benchmarks_changelog_and_cli() -> str:
         | Group 3 — Saved vs. OpenAI Flagship (o1-pro): 201,568 tokens -> $52.6263 USD (48.4162 EUR)|
         +------------------------------------------------------------------------------------------+
         ```
+        """
+    ).strip()
 
+
+def _build_daily_report_examples() -> str:
+    return dedent(
+        """
         ---
 
-        ## 8. Chronological Changelog & Release Timeline (`v0.1.0` – `v0.3.6`)
+        ## 8. Real Daily Report Artifacts (`daily_2026-12-02.md` & `daily_2026-12-02.json`)
+
+        Every execution of `scripts/run_daily.py` writes both a human-readable Markdown report and a machine-readable JSON payload into `data/live_10_stocks/daily_reports/`. Below is the verified output from `2026-12-02`:
+
+        ### Example Markdown Report (`data/live_10_stocks/daily_reports/daily_2026-12-02.md`)
+
+        ```markdown
+        # Daily Strategy, Capital & Token Economics Report (2026-12-02)
+
+        - **Data dir:** `data\\live_10_stocks`
+        - **Quotes / News ingested:** `10` / `850`
+        - **Reconciled / Mismatches:** `28` / `12`
+        - **Skill evolution target / activated:** `1.3.0` -> `1.3.0` (`True`)
+        - **New hypotheses:** `9`
+
+        ## Cumulative Capital (Daily 17 EUR)
+
+        - **Contribution days:** `3` (from `2026-11-30`)
+        - **Principal (EUR):** `51.00`
+        - **Current equity (EUR):** `50.85`
+        - **Strategy PnL (EUR):** `-0.15` (`-0.29%` ROI)
+        - **Hit rate / Actionable signals:** `25.00%` / `22`
+
+        ## Token & Cost Economics (Cumulative Since Start)
+
+        - **Total tokens spent (`deepseek-chat`):** `61682` (`prompt=53243`, `completion=8439`)
+        - **Money spent on tokens:** `$0.0237` (`0.0218 EUR`)
+        - **Tokens saved via System 1 + System 2:** `201568` (`System 1=114358`, `System 2 filtering=87210`)
+        - **Money saved (current model `deepseek-chat`):** `$0.0717` (`0.0660 EUR`)
+        - **Money saved vs. most expensive OpenAI (`openai-o1-pro`):** `$52.63` (`48.42 EUR`)
+
+        ## Signals Generated
+
+        - `hyp_514211fa7e6164f85206` (SAP.DE): **HOLD** — system1_skill_confirmed
+        - `hyp_7f9290d3522e0de09854` (SIE.DE): **HOLD** — system1_skill_confirmed
+        - `hyp_7f074e3e5a5ff3ab3c90` (ALV.DE): **HOLD** — system1_skill_overconfidence_prob_guard
+        - `hyp_e9e530f1970b0d74d9ef` (DTE.DE): **HOLD** — system1_skill_overconfidence_prob_guard
+        - `hyp_7af408b9f61c74f04d4f` (MBG.DE): **HOLD** — system1_skill_overconfidence_prob_guard
+        - `hyp_76b263dc2f48bdebca17` (NVDA.US): **HOLD** — system1_skill_overconfidence_prob_guard
+        - `hyp_39f40565bea48c646a1a` (MSFT.US): **HOLD** — system1_skill_confirmed
+        - `hyp_31f87d07d7be97b58183` (AAPL.US): **HOLD** — system1_skill_confirmed
+        - `hyp_c1c439823d3aaa281d10` (AMZN.US): **HOLD** — system1_skill_overconfidence_prob_guard
+
+        > Analytical research output only; not investment advice.
+        ```
+
+        ### Example JSON Report Structure (`data/live_10_stocks/daily_reports/daily_2026-12-02.json`)
+
+        ```json
+        {
+          "version": "0.3.6",
+          "generated_at": "2026-12-02T08:41:27.553173+00:00",
+          "as_of_date": "2026-12-02",
+          "data_dir": "data\\\\live_10_stocks",
+          "collection": {
+            "quotes_ingested": 10,
+            "news_ingested": 850,
+            "healing_attempts": 0,
+            "healed_retries": 0,
+            "cached_hits": 0
+          },
+          "reconciliation": {
+            "reconciled_count": 28,
+            "mismatch_count": 12,
+            "target_skill_version": "1.3.0",
+            "evolved_version": "1.3.0",
+            "evolution_activated": true
+          },
+          "new_hypotheses_count": 9,
+          "capital": {
+            "as_of_date": "2026-12-02",
+            "start_date": "2026-11-30",
+            "contribution_mode": "daily",
+            "daily_contribution_eur": 17.0,
+            "approx_30d_contribution_eur": 510.0,
+            "contribution_days": 3,
+            "principal_eur": 51.0,
+            "current_equity_eur": 50.85,
+            "strategy_pnl_eur": -0.15,
+            "roi_pct": -0.29,
+            "verified_decisions": 28,
+            "actionable_signals": 22,
+            "hit_rate_pct": 25.0,
+            "raw_signal_return_pct_sum": -3.0317,
+            "per_ticker_return_pct": {
+              "AAPL.US": 0.0,
+              "ALV.DE": -0.4919,
+              "AMZN.US": 1.4455,
+              "DTE.DE": -0.0365,
+              "MBG.DE": 0.0383,
+              "MSFT.US": -2.4097,
+              "NVDA.US": -2.7008,
+              "SAP.DE": 0.1263,
+              "SIE.DE": 0.9971,
+              "JNJ.US": 0.0
+            }
+          },
+          "token_economics": {
+            "runs_recorded": 6,
+            "first_run_date": "2026-12-01",
+            "last_run_date": "2026-12-02",
+            "eur_per_usd": 0.92,
+            "spent_since_start": {
+              "current_model": "deepseek-chat",
+              "prompt_tokens_spent": 53243,
+              "completion_tokens_spent": 8439,
+              "total_tokens_spent": 61682,
+              "money_spent_usd": 0.023659,
+              "money_spent_eur": 0.021766
+            },
+            "saved_with_sys1_sys2_current_model": {
+              "current_model": "deepseek-chat",
+              "decisions_total": 65,
+              "sys1_decisions": 38,
+              "sys2_decisions": 27,
+              "tokens_saved_total": 201568,
+              "tokens_saved_by_system1": 114358,
+              "tokens_saved_by_system2_filtering": 87210,
+              "naive_baseline_tokens": 263250,
+              "money_saved_usd": 0.071696,
+              "money_saved_eur": 0.065961
+            },
+            "saved_with_most_expensive_openai": {
+              "reference_model": "openai-o1-pro",
+              "pricing_per_1m_usd": {
+                "input": 150.0,
+                "output": 600.0
+              },
+              "naive_openai_cost_usd": 52.65,
+              "naive_openai_cost_eur": 48.438,
+              "money_saved_usd": 52.6263,
+              "money_saved_eur": 48.4162
+            },
+            "pricing_config_source": "config/strategy_and_retrospective.json"
+          }
+        }
+        ```
+        """
+    ).strip()
+
+
+def _build_changelog_cli_and_ecosystem() -> str:
+    return dedent(
+        """
+        ---
+
+        ## 9. Chronological Changelog & Release Timeline (`v0.1.0` – `v0.3.6`)
 
         ```mermaid
         timeline
@@ -433,8 +677,8 @@ def _build_benchmarks_changelog_and_cli() -> str:
 
         | Version | Release Date | Detailed Engineering Changes |
         | :--- | :--- | :--- |
-        | **`v0.3.6`** | `2026-12-02` | Implemented `TokenEconomicsTracker` and `DeepSeekUsageInterceptor` (`src/wirtschaft_analyzer/token_tracker.py`) with declarative `token_pricing` and `capital_plan` sections in `config/strategy_and_retrospective.json`. Tightened `signal_policy` thresholds (`min_calibrated_probability=0.62`, `min_buy_delta_pct=0.80`, `max_sell_delta_pct=-0.80`, `min_matched_headlines=25`). Added automatic minor skill version incrementing (`1.1.0 -> 1.2.0 -> 1.3.0`) in `scripts/run_daily.py` and dynamic overconfidence `min_prob` synthesis in `System2RuleSynthesizer` (`system1_skill_overconfidence_prob_guard`). Expanded offline test suite to **16/16 passing tests**. |
-        | **`v0.3.6`** | `2026-12-01` | Refactored monolithic pipeline into dedicated modules (`feed_collector.py`, `reconciliation_engine.py`, `pipeline.py`). Expanded watchlist from 3 to **10 diversified DAX & US stocks** (`SAP.DE`, `SIE.DE`, `ALV.DE`, `DTE.DE`, `MBG.DE`, `NVDA.US`, `MSFT.US`, `AAPL.US`, `AMZN.US`, `JNJ.US`). Added `scripts/run_daily.py` for single-command daily ingestion, reconciliation, and `17.0 EUR/day` cumulative capital reporting (`max_position_weight=0.10`). |
+        | **`v0.3.6`** | `2026-12-02` | Implemented `TokenEconomicsTracker` and `DeepSeekUsageInterceptor` (`src/wirtschaft_analyzer/token_tracker.py`) with declarative `token_pricing` and `capital_plan` sections in `config/strategy_and_retrospective.json`. Tightened `signal_policy` thresholds (`min_calibrated_probability=0.62`, `min_buy_delta_pct=0.80`, `max_sell_delta_pct=-0.80`, `min_matched_headlines=25`). Added automatic minor skill version incrementing (`1.1.0 -> 1.2.0 -> 1.3.0`) in `scripts/run_daily.py` and dynamic overconfidence `min_prob` code synthesis in `System2RuleSynthesizer` (`system1_skill_overconfidence_prob_guard`). Expanded offline test suite to **16/16 passing tests**. |
+        | **`v0.3.6`** | `2026-12-01` | Refactored monolithic pipeline into dedicated modules (`feed_collector.py`, `reconciliation_engine.py`, `pipeline.py`). Expanded watchlist from 3 to **10 diversified DAX & US stocks** (`SAP.DE`, `SIE.DE`, `ALV.DE`, `DTE.DE`, `MBG.DE`, `NVDA.US`, `MSFT.US`, `AAPL.US`, `AMZN.US`, `JNJ.US`). Added `scripts/run_daily.py` for single-command daily ingestion, reconciliation, and `17.0 EUR/day` cumulative capital reports (`max_position_weight=0.10`). |
         | **`v0.3.2`** | `2026-12-01` | Integrated `PyCognition v1.4.9` `VersionedSkillRegistry` and `SkillEvolutionEngine` for AST-guarded System 1 skill execution, deterministic rollback, and inter-run mismatch evolution (`reconcile_and_evolve()`). Added `capital_tracker.py` and verified fallback URL caching. |
         | **`v0.3.0`** | `2026-11-30` | Introduced `StrategySignalEngine` (`BUY` / `SELL` / `HOLD` gating), SQLite `DecisionJournalStore`, `MonthlyRetrospectiveAnalyzer` (30-day accuracy, Brier lift, root-cause & slice attribution), and `System2RuleSynthesizer`. Started daily `17.0 EUR` (`~510 EUR/30d`) cumulative capital tracking. |
         | **`v0.2.0`** | `2026-11-29` | Added `FeedSelfHealingService` (`healing.py`) for automatic quote/RSS endpoint recovery, wired `ProbabilityCalibrator` and `HypothesisEvaluator`, and launched initial 3-stock live tracking. |
@@ -442,7 +686,7 @@ def _build_benchmarks_changelog_and_cli() -> str:
 
         ---
 
-        ## 9. Quickstart, CLI Reference & PyCognition Ecosystem
+        ## 10. Quickstart, CLI Reference & PyCognition Ecosystem
 
         ### CLI Flags for `scripts/run_daily.py`
 
@@ -498,7 +742,10 @@ def build_full_readme(repo_root: Path) -> str:
         _build_overview_and_diagrams(),
         _build_configs_and_schemas(repo_root),
         _build_ast_api_catalog(repo_root),
-        _build_benchmarks_changelog_and_cli(),
+        _build_portfolio_and_benchmarks(),
+        _build_token_economics_deep_dive(),
+        _build_daily_report_examples(),
+        _build_changelog_cli_and_ecosystem(),
         MANAGED_END,
     ]
     return "\n\n".join(blocks) + "\n"
@@ -518,7 +765,7 @@ def update_readme(repo_root: Path, readme_rel: str = "README.md", dry_run: bool 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Audit and generate full 1,500+ line wirtschaft-analyzer README.md with infographics & AST API docs."
+        description="Audit and generate full multi-thousand-line wirtschaft-analyzer README.md manual."
     )
     parser.add_argument("--repo-root", default=".", help="Path to wirtschaft-analyzer repository root.")
     parser.add_argument("--readme", default="README.md", help="Relative path to README file.")
