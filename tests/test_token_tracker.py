@@ -2,14 +2,15 @@
 # Version: 0.3.6 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Compact pytest suite for TokenEconomicsTracker, DeepSeekUsageInterceptor, and journal backfill.
-# DE: Kompakte Pytest-Suite für TokenEconomicsTracker, DeepSeekUsageInterceptor und Journal-Backfill.
+# EN: Compact pytest suite for TokenEconomicsTracker, load_token_pricing_config, and DeepSeekUsageInterceptor.
+# DE: Kompakte Pytest-Suite für TokenEconomicsTracker, load_token_pricing_config und DeepSeekUsageInterceptor.
 
 from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 import httpx
 import pytest
 
@@ -18,7 +19,51 @@ from wirtschaft_analyzer.token_tracker import (
     DeepSeekUsageInterceptor,
     ModelPricing,
     TokenEconomicsTracker,
+    load_token_pricing_config,
 )
+
+
+def test_load_token_pricing_config_from_json_and_fallback(tmp_path: Path) -> None:
+    """
+    EN: Verifies token_pricing loading from strategy JSON and fallback defaults when file is missing.
+    DE: Prüft das Laden von token_pricing aus der Strategie-JSON sowie Standardwerte bei fehlender Datei.
+    """
+    cfg_path = tmp_path / "strategy_pricing.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "version": "0.3.6",
+                "token_pricing": {
+                    "eur_per_usd": 0.90,
+                    "current_model": {
+                        "model_name": "deepseek-reasoner",
+                        "input_per_1m_usd": 0.55,
+                        "output_per_1m_usd": 2.19,
+                    },
+                    "expensive_openai_model": {
+                        "model_name": "openai-o1-pro",
+                        "input_per_1m_usd": 150.0,
+                        "output_per_1m_usd": 600.0,
+                    },
+                },
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = load_token_pricing_config(config_path=cfg_path)
+    assert loaded.eur_per_usd == pytest.approx(0.90)
+    assert loaded.current_model.model_name == "deepseek-reasoner"
+    assert loaded.current_model.input_per_1m_usd == pytest.approx(0.55)
+    assert loaded.current_model.output_per_1m_usd == pytest.approx(2.19)
+    assert loaded.expensive_openai_model.model_name == "openai-o1-pro"
+    assert loaded.expensive_openai_model.input_per_1m_usd == pytest.approx(150.0)
+    assert loaded.expensive_openai_model.output_per_1m_usd == pytest.approx(600.0)
+
+    fallback = load_token_pricing_config(config_path=tmp_path / "nonexistent.json")
+    assert fallback.current_model.model_name == "deepseek-chat"
+    assert fallback.expensive_openai_model.output_per_1m_usd == pytest.approx(600.0)
 
 
 def test_token_tracker_cumulative_spent_and_savings_math(tmp_path: Path) -> None:
@@ -122,7 +167,6 @@ def test_token_tracker_backfills_from_existing_decision_journal(tmp_path: Path) 
     tracker = TokenEconomicsTracker(tmp_path / "token_ledger.db")
     inserted = tracker.backfill_from_journal_if_empty(j_path)
     assert inserted == 2
-    # Second call must be idempotent.
     assert tracker.backfill_from_journal_if_empty(j_path) == 0
 
     rep = tracker.build_cumulative_report()

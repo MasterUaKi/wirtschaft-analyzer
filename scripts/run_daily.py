@@ -2,8 +2,8 @@
 # Version: 0.3.6 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Daily runner for 10-stock feed ingestion, signal reconciliation, System 1 evolution, capital & token economics.
-# DE: Täglicher Runner für Feed-Erfassung (10 Aktien), Signalabgleich, Skill-Evolution, Kapital- & Token-Ökonomie.
+# EN: Daily runner reading token_pricing & capital_plan from config/strategy_and_retrospective.json.
+# DE: Täglicher Runner mit Laden von token_pricing & capital_plan aus config/strategy_and_retrospective.json.
 
 from __future__ import annotations
 
@@ -17,21 +17,23 @@ from typing import Any, Dict
 from wirtschaft_analyzer.capital_tracker import compute_cumulative_capital_report
 from wirtschaft_analyzer.pipeline import MarketForecastPipeline
 from wirtschaft_analyzer.token_tracker import (
-    DEFAULT_CURRENT_INPUT_PER_1M_USD,
-    DEFAULT_CURRENT_MODEL,
-    DEFAULT_CURRENT_OUTPUT_PER_1M_USD,
-    DEFAULT_EUR_PER_USD,
-    DEFAULT_EXPENSIVE_INPUT_PER_1M_USD,
-    DEFAULT_EXPENSIVE_OPENAI_MODEL,
-    DEFAULT_EXPENSIVE_OUTPUT_PER_1M_USD,
     DeepSeekUsageInterceptor,
     ModelPricing,
     TokenEconomicsTracker,
+    load_token_pricing_config,
 )
 
 
 def _parse_iso_date(raw: str) -> date:
     return date.fromisoformat(raw.strip())
+
+
+def _load_strategy_raw(path: str | Path) -> Dict[str, Any]:
+    cfg_path = Path(path)
+    if not cfg_path.exists():
+        return {}
+    data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    return data if isinstance(data, dict) else {}
 
 
 def _render_markdown_summary(payload: Dict[str, Any]) -> str:
@@ -84,8 +86,43 @@ def _render_markdown_summary(payload: Dict[str, Any]) -> str:
 
 
 async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
+    raw_cfg = _load_strategy_raw(args.strategy_config)
+    cap_plan = raw_cfg.get("capital_plan") if isinstance(raw_cfg.get("capital_plan"), dict) else {}
+    pricing_cfg = load_token_pricing_config(config_path=args.strategy_config, raw_config=raw_cfg)
+
+    cur_model = args.current_model or pricing_cfg.current_model.model_name
+    cur_in_1m = (
+        float(args.current_input_per_1m)
+        if args.current_input_per_1m is not None
+        else pricing_cfg.current_model.input_per_1m_usd
+    )
+    cur_out_1m = (
+        float(args.current_output_per_1m)
+        if args.current_output_per_1m is not None
+        else pricing_cfg.current_model.output_per_1m_usd
+    )
+
+    exp_model = args.expensive_openai_model or pricing_cfg.expensive_openai_model.model_name
+    exp_in_1m = (
+        float(args.expensive_input_per_1m)
+        if args.expensive_input_per_1m is not None
+        else pricing_cfg.expensive_openai_model.input_per_1m_usd
+    )
+    exp_out_1m = (
+        float(args.expensive_output_per_1m)
+        if args.expensive_output_per_1m is not None
+        else pricing_cfg.expensive_openai_model.output_per_1m_usd
+    )
+    eur_per_usd = float(args.eur_per_usd) if args.eur_per_usd is not None else pricing_cfg.eur_per_usd
+
+    start_str = args.start_date or str(cap_plan.get("start_date") or "2026-11-30")
+    daily_eur = float(args.daily_eur) if args.daily_eur is not None else float(cap_plan.get("daily_contribution_eur", 17.0))
+    pos_weight = (
+        float(args.position_weight) if args.position_weight is not None else float(cap_plan.get("max_position_weight", 0.10))
+    )
+
     as_of = _parse_iso_date(args.as_of_date) if args.as_of_date else datetime.now(timezone.utc).date()
-    start_dt = _parse_iso_date(args.start_date)
+    start_dt = _parse_iso_date(start_str)
     ref_dt = datetime(as_of.year, as_of.month, as_of.day, 12, 0, 0, tzinfo=timezone.utc)
 
     data_dir = Path(args.data_dir)
@@ -93,7 +130,7 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
     token_db_path = data_dir / "token_ledger.db"
 
     token_tracker = TokenEconomicsTracker(token_db_path)
-    token_tracker.backfill_from_journal_if_empty(journal_path, model_name=args.current_model)
+    token_tracker.backfill_from_journal_if_empty(journal_path, model_name=cur_model)
 
     pipe = MarketForecastPipeline.from_config_file(
         config_path=args.watchlist,
@@ -127,7 +164,7 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
 
     token_tracker.record_run(
         run_date=as_of.isoformat(),
-        model_name=args.current_model,
+        model_name=cur_model,
         decisions_total=len(hyps),
         sys1_decisions=sys1_count,
         sys2_decisions=sys2_count,
@@ -139,25 +176,26 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
 
     token_report = token_tracker.build_cumulative_report(
         current_pricing=ModelPricing(
-            model_name=args.current_model,
-            input_per_1m_usd=args.current_input_per_1m,
-            output_per_1m_usd=args.current_output_per_1m,
+            model_name=cur_model,
+            input_per_1m_usd=cur_in_1m,
+            output_per_1m_usd=cur_out_1m,
         ),
         expensive_openai_pricing=ModelPricing(
-            model_name=args.expensive_openai_model,
-            input_per_1m_usd=args.expensive_input_per_1m,
-            output_per_1m_usd=args.expensive_output_per_1m,
+            model_name=exp_model,
+            input_per_1m_usd=exp_in_1m,
+            output_per_1m_usd=exp_out_1m,
         ),
-        eur_per_usd=args.eur_per_usd,
+        eur_per_usd=eur_per_usd,
     )
+    token_report["pricing_config_source"] = args.strategy_config
     token_tracker.close()
 
     capital_report = compute_cumulative_capital_report(
         journal_path=journal_path,
         start_date=start_dt,
         as_of_date=as_of,
-        daily_contribution_eur=args.daily_eur,
-        max_position_weight=args.position_weight,
+        daily_contribution_eur=daily_eur,
+        max_position_weight=pos_weight,
     )
 
     payload: Dict[str, Any] = {
@@ -195,20 +233,20 @@ def main() -> None:
     parser.add_argument("--watchlist", default="config/watchlist.json", help="Path to watchlist JSON.")
     parser.add_argument("--strategy-config", default="config/strategy_and_retrospective.json", help="Strategy JSON.")
     parser.add_argument("--data-dir", default="data/live_10_stocks", help="Pipeline data directory.")
-    parser.add_argument("--start-date", default="2026-11-30", help="Contribution start date (YYYY-MM-DD).")
+    parser.add_argument("--start-date", default="", help="Override contribution start date (YYYY-MM-DD).")
     parser.add_argument("--as-of-date", default="", help="Evaluation date (YYYY-MM-DD), defaults to today UTC.")
-    parser.add_argument("--daily-eur", type=float, default=17.0, help="Daily EUR contribution (~500 EUR/month).")
-    parser.add_argument("--position-weight", type=float, default=0.10, help="Per-signal capital weight.")
+    parser.add_argument("--daily-eur", type=float, default=None, help="Override daily EUR contribution.")
+    parser.add_argument("--position-weight", type=float, default=None, help="Override per-signal capital weight.")
     parser.add_argument("--horizon-seconds", type=int, default=86400, help="Forecast horizon in seconds.")
     parser.add_argument("--next-skill-version", default="1.1.0", help="Candidate System 1 skill version.")
     parser.add_argument("--no-semantic", action="store_true", help="Disable DeepSeek semantic predictor.")
-    parser.add_argument("--current-model", default=DEFAULT_CURRENT_MODEL, help="Active LLM model label.")
-    parser.add_argument("--current-input-per-1m", type=float, default=DEFAULT_CURRENT_INPUT_PER_1M_USD)
-    parser.add_argument("--current-output-per-1m", type=float, default=DEFAULT_CURRENT_OUTPUT_PER_1M_USD)
-    parser.add_argument("--expensive-openai-model", default=DEFAULT_EXPENSIVE_OPENAI_MODEL)
-    parser.add_argument("--expensive-input-per-1m", type=float, default=DEFAULT_EXPENSIVE_INPUT_PER_1M_USD)
-    parser.add_argument("--expensive-output-per-1m", type=float, default=DEFAULT_EXPENSIVE_OUTPUT_PER_1M_USD)
-    parser.add_argument("--eur-per-usd", type=float, default=DEFAULT_EUR_PER_USD, help="USD to EUR conversion rate.")
+    parser.add_argument("--current-model", default=None, help="Override active LLM model name.")
+    parser.add_argument("--current-input-per-1m", type=float, default=None, help="Override active input price/1M USD.")
+    parser.add_argument("--current-output-per-1m", type=float, default=None, help="Override active output price/1M USD.")
+    parser.add_argument("--expensive-openai-model", default=None, help="Override OpenAI reference model name.")
+    parser.add_argument("--expensive-input-per-1m", type=float, default=None, help="Override OpenAI input price/1M USD.")
+    parser.add_argument("--expensive-output-per-1m", type=float, default=None, help="Override OpenAI output price/1M USD.")
+    parser.add_argument("--eur-per-usd", type=float, default=None, help="Override USD to EUR conversion rate.")
     args = parser.parse_args()
 
     result = asyncio.run(_run_cycle(args))

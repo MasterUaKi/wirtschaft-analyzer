@@ -50,6 +50,60 @@ class ModelPricing:
         return in_cost + out_cost
 
 
+@dataclass
+class TokenPricingConfig:
+    """
+    EN: Loaded token pricing settings for the active model, OpenAI reference model, and FX rate.
+    DE: Geladene Token-Preiseinstellungen für aktuelles Modell, OpenAI-Referenzmodell und Wechselkurs.
+    """
+
+    eur_per_usd: float
+    current_model: ModelPricing
+    expensive_openai_model: ModelPricing
+    source_path: Optional[str] = None
+
+
+def load_token_pricing_config(
+    config_path: Optional[Path | str] = None,
+    raw_config: Optional[Dict[str, Any]] = None,
+) -> TokenPricingConfig:
+    """
+    EN: Reads the `token_pricing` section from strategy JSON config with safe built-in defaults.
+    DE: Liest den Abschnitt `token_pricing` aus der Strategie-JSON-Konfiguration mit sicheren Standardwerten.
+    """
+    raw: Dict[str, Any] = {}
+    resolved_source: Optional[str] = None
+    if isinstance(raw_config, dict):
+        raw = raw_config
+    elif config_path is not None:
+        cfg_file = Path(config_path)
+        if cfg_file.exists():
+            raw = json.loads(cfg_file.read_text(encoding="utf-8"))
+            resolved_source = str(cfg_file)
+
+    tp = raw.get("token_pricing") if isinstance(raw.get("token_pricing"), dict) else {}
+    cur_raw = tp.get("current_model") if isinstance(tp.get("current_model"), dict) else {}
+    exp_raw = tp.get("expensive_openai_model") if isinstance(tp.get("expensive_openai_model"), dict) else {}
+
+    eur_per_usd = float(tp.get("eur_per_usd", DEFAULT_EUR_PER_USD))
+    current_pricing = ModelPricing(
+        model_name=str(cur_raw.get("model_name") or DEFAULT_CURRENT_MODEL),
+        input_per_1m_usd=float(cur_raw.get("input_per_1m_usd", DEFAULT_CURRENT_INPUT_PER_1M_USD)),
+        output_per_1m_usd=float(cur_raw.get("output_per_1m_usd", DEFAULT_CURRENT_OUTPUT_PER_1M_USD)),
+    )
+    expensive_pricing = ModelPricing(
+        model_name=str(exp_raw.get("model_name") or DEFAULT_EXPENSIVE_OPENAI_MODEL),
+        input_per_1m_usd=float(exp_raw.get("input_per_1m_usd", DEFAULT_EXPENSIVE_INPUT_PER_1M_USD)),
+        output_per_1m_usd=float(exp_raw.get("output_per_1m_usd", DEFAULT_EXPENSIVE_OUTPUT_PER_1M_USD)),
+    )
+    return TokenPricingConfig(
+        eur_per_usd=eur_per_usd,
+        current_model=current_pricing,
+        expensive_openai_model=expensive_pricing,
+        source_path=resolved_source,
+    )
+
+
 class DeepSeekUsageInterceptor:
     """
     EN: Context manager capturing exact prompt/completion token usage from LLM HTTP responses.
