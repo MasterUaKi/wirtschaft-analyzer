@@ -23,6 +23,8 @@ from wirtschaft_analyzer.token_tracker import (
     load_token_pricing_config,
 )
 
+DEFAULT_SYSTEM1_SKILL_ID = "sys1_market_signal_skill"
+
 
 def _parse_iso_date(raw: str) -> date:
     return date.fromisoformat(raw.strip())
@@ -58,20 +60,32 @@ def _resolve_next_skill_version(pipe: MarketForecastPipeline, requested_version:
     if explicit:
         return explicit
 
-    registry = getattr(pipe, "skill_registry", None)
-    if registry is None:
-        rec_mgr = getattr(pipe, "reconciliation_manager", None)
-        registry = getattr(rec_mgr, "skill_registry", None)
+    rec_mgr = getattr(pipe, "reconciliation_manager", None)
+    registry = getattr(pipe, "skill_registry", None) or getattr(rec_mgr, "skill_registry", None)
+    skill_id = (
+        getattr(pipe, "system1_skill_id", None)
+        or getattr(rec_mgr, "skill_id", None)
+        or DEFAULT_SYSTEM1_SKILL_ID
+    )
 
     versions: List[Tuple[int, int, int]] = []
     if registry is not None:
-        active_rec = registry.get_active() if hasattr(registry, "get_active") else None
-        if active_rec is not None and getattr(active_rec, "version", None):
-            parsed = _parse_semver_tuple(str(active_rec.version))
-            if parsed is not None:
-                versions.append(parsed)
+        if hasattr(registry, "get_active"):
+            try:
+                active_rec = registry.get_active(skill_id)
+            except TypeError:
+                active_rec = registry.get_active()
+            if active_rec is not None and getattr(active_rec, "version", None):
+                parsed = _parse_semver_tuple(str(active_rec.version))
+                if parsed is not None:
+                    versions.append(parsed)
+
         if hasattr(registry, "list_versions"):
-            for item in registry.list_versions():
+            try:
+                items = registry.list_versions(skill_id)
+            except TypeError:
+                items = registry.list_versions()
+            for item in items:
                 ver_str = getattr(item, "version", item)
                 parsed = _parse_semver_tuple(str(ver_str))
                 if parsed is not None:
