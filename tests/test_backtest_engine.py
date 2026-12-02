@@ -1,9 +1,9 @@
 # File: tests/test_backtest_engine.py
-# Version: 0.3.7 | Release Date: 2026-12-02
+# Version: 0.3.9 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Offline pytest suite verifying BitemporalBacktestEngine Train/Test split, EntityNode upsert, and CLI reports.
-# DE: Offline-Pytest-Suite für BitemporalBacktestEngine Train/Test-Split, EntityNode-Upsert und CLI-Berichte.
+# EN: Offline pytest suite verifying BitemporalBacktestEngine Train/Test split, EntityObservation replay, and reports.
+# DE: Offline-Pytest-Suite für BitemporalBacktestEngine Train/Test-Split, EntityObservation-Replay und Berichte.
 
 from __future__ import annotations
 
@@ -75,9 +75,9 @@ def _seed_historical_caches(cache_dir: Path) -> None:
 async def test_bitemporal_backtest_engine_train_test_split_and_economics(tmp_path: Path) -> None:
     """
     EN: Verifies BitemporalBacktestEngine executes a 10-day replay from cache with 70/30 Train/Test split,
-        tracks separate in-sample and out-of-sample metrics, and computes capital & token economics.
+        emits directional forecasts on non-neutral days, and computes Train/Test capital & token economics.
     DE: Prüft BitemporalBacktestEngine über 10 Tage aus dem Cache mit 70/30 Train/Test-Split,
-        getrennten In-Sample-/Out-of-Sample-Metriken sowie Kapital- und Token-Ökonomie.
+        gerichteten Prognosen an nicht-neutralen Tagen sowie Train/Test-Kapital- und Token-Ökonomie.
     """
     cache_dir = tmp_path / "cache"
     _seed_historical_caches(cache_dir)
@@ -111,7 +111,9 @@ async def test_bitemporal_backtest_engine_train_test_split_and_economics(tmp_pat
     assert res["split"]["total_steps"] == 10
     assert res["split"]["train_steps"] == 7
     assert res["split"]["test_steps"] == 3
-    assert res["metrics_overall"]["decisions_total"] >= 1
+    # Day 1 balances +0.75 and -0.75 headlines to 0.0 neutral sentiment, yielding 9 directional decisions
+    assert 8 <= res["metrics_overall"]["decisions_total"] <= 10
+    assert res["metrics_overall"]["verified_decisions"] >= 8
     assert res["metrics_train"]["principal_eur"] == pytest.approx(7 * 17.0)
     assert res["metrics_test_out_of_sample"]["principal_eur"] == pytest.approx(3 * 17.0)
     assert res["token_economics"]["runs_recorded"] == 10

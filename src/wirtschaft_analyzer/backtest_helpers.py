@@ -1,19 +1,16 @@
 # File: src/wirtschaft_analyzer/backtest_helpers.py
-# Version: 0.3.7 | Release Date: 2026-12-02
+# Version: 0.3.8 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Helper utilities for BitemporalBacktestEngine (EntityNode upsert, semver lookup, slice metrics).
-# DE: Hilfsfunktionen für BitemporalBacktestEngine (EntityNode-Upsert, Semver-Suche, Slice-Metriken).
+# EN: Helper utilities for BitemporalBacktestEngine (EntityObservation ingestion, semver lookup, slice metrics).
+# DE: Hilfsfunktionen für BitemporalBacktestEngine (EntityObservation-Erfassung, Semver-Suche, Slice-Metriken).
 
 from __future__ import annotations
 
-import dataclasses
-import importlib
-import inspect
 from datetime import date, datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Type, get_type_hints
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from pycognition.temporal.graph import TemporalEventGraph
+from pycognition.temporal.graph import EntityObservation, TemporalEventGraph
 
 from wirtschaft_analyzer.pipeline import MarketForecastPipeline
 
@@ -54,122 +51,47 @@ def semver_next(pipe: MarketForecastPipeline) -> str:
     return f"{maj}.{minor + 1}.0"
 
 
-def resolve_canonical_map(pipe: MarketForecastPipeline, tickers: Sequence[str]) -> Dict[str, str]:
+def bind_pipeline_tickers(pipe: MarketForecastPipeline, tickers: Sequence[str]) -> Dict[str, str]:
     """
-    EN: Builds a ticker -> canonical_id mapping from pipeline internals with deterministic fallbacks.
-    DE: Erstellt eine Ticker -> canonical_id-Zuordnung aus der Pipeline mit deterministischen Fallbacks.
+    EN: Registers canonical IDs for all watchlist tickers inside pipeline & collector lookup maps.
+    DE: Registriert kanonische IDs für alle Watchlist-Ticker in den Zuordnungstabellen der Pipeline.
     """
     mapping: Dict[str, str] = {}
-    for target in [pipe] + list(vars(pipe).values()):
-        c2t = getattr(target, "canonical_to_ticker", None) if target is not None else None
-        if isinstance(c2t, dict):
-            for cid, tkr in c2t.items():
-                mapping[str(tkr).upper()] = str(cid)
     for t in tickers:
-        mapping.setdefault(t.upper(), f"equity:{t.lower()}")
+        t_up = t.upper()
+        cid = pipe._ticker_to_canonical.get(t_up) or f"equity:{t_up.lower()}"
+        pipe._ticker_to_canonical[t_up] = cid
+        pipe._canonical_to_ticker[cid] = t_up
+        mapping[t_up] = cid
     return mapping
 
 
-def _discover_graph_node_class(graph: TemporalEventGraph) -> Optional[Type[Any]]:
-    for method_name in ("upsert_node", "add_node"):
-        fn = getattr(graph, method_name, None)
-        if fn is None:
-            continue
-        try:
-            hints = get_type_hints(fn)
-            for param_name, hint_cls in hints.items():
-                if param_name != "return" and isinstance(hint_cls, type):
-                    return hint_cls
-        except Exception:
-            pass
-
-    for mod_name in (TemporalEventGraph.__module__, "pycognition.temporal.models", "pycognition.temporal"):
-        try:
-            mod = importlib.import_module(mod_name)
-        except Exception:
-            continue
-        for attr_name in ("EntityNode", "TemporalNode", "GraphNode", "EventNode", "Node"):
-            candidate = getattr(mod, attr_name, None)
-            if isinstance(candidate, type):
-                return candidate
-    return None
-
-
-def upsert_graph_event_node(
+def ingest_graph_observation(
     graph: TemporalEventGraph,
     *,
-    node_id: str,
     canonical_id: str,
-    canonical_name: str,
-    node_type: str,
-    valid_time: datetime,
+    source_id: str,
+    raw_uri: str,
+    title: str,
     attributes: Dict[str, Any],
+    valid_time: datetime,
+    transaction_time: datetime,
 ) -> None:
     """
-    EN: Inserts or updates an EntityNode in TemporalEventGraph with primary_title, first_seen, and last_seen.
-    DE: Fügt einen EntityNode in TemporalEventGraph mit primary_title, first_seen und last_seen ein.
+    EN: Ingests a bitemporal EntityObservation into TemporalEventGraph matching live feed semantics.
+    DE: Erfasst eine bitemporale EntityObservation im TemporalEventGraph analog zum Live-Feed-Collector.
     """
-    first_seen_dt = valid_time
-    if hasattr(graph, "get_node"):
-        try:
-            existing = graph.get_node(canonical_id)
-            if existing is not None and getattr(existing, "first_seen", None) is not None:
-                prev_first = existing.first_seen
-                if isinstance(prev_first, datetime) and prev_first < valid_time:
-                    first_seen_dt = prev_first
-        except Exception:
-            pass
-
-    candidate_values: Dict[str, Any] = {
-        "node_id": node_id,
-        "id": node_id,
-        "canonical_id": canonical_id,
-        "primary_title": canonical_name,
-        "canonical_name": canonical_name,
-        "name": canonical_name,
-        "label": canonical_name,
-        "entity_type": node_type,
-        "node_type": node_type,
-        "type": node_type,
-        "first_seen": first_seen_dt,
-        "last_seen": valid_time,
-        "valid_time": valid_time,
-        "valid_from": valid_time,
-        "observed_at": valid_time,
-        "timestamp": valid_time,
-        "transaction_time": valid_time,
-        "recorded_at": valid_time,
-        "attributes": attributes,
-        "metadata": attributes,
-        "properties": attributes,
-    }
-
-    node_cls = _discover_graph_node_class(graph)
-    if node_cls is not None:
-        if hasattr(node_cls, "model_fields"):
-            allowed = set(node_cls.model_fields.keys())
-        elif dataclasses.is_dataclass(node_cls):
-            allowed = {f.name for f in dataclasses.fields(node_cls)}
-        else:
-            sig = inspect.signature(node_cls.__init__)
-            allowed = {p for p in sig.parameters if p != "self"}
-
-        filtered = {k: v for k, v in candidate_values.items() if not allowed or k in allowed}
-        node_obj = node_cls(**filtered)
-        if hasattr(graph, "upsert_node"):
-            graph.upsert_node(node_obj)
-        elif hasattr(graph, "add_node"):
-            graph.add_node(node_obj)
-        return
-
-    for method_name in ("upsert_node", "add_node"):
-        fn = getattr(graph, method_name, None)
-        if fn is not None:
-            sig = inspect.signature(fn)
-            allowed = {p for p in sig.parameters if p != "self"}
-            filtered = {k: v for k, v in candidate_values.items() if k in allowed}
-            fn(**filtered)
-            return
+    graph.ingest_observation(
+        EntityObservation(
+            canonical_id=canonical_id,
+            source_id=source_id,
+            raw_uri=raw_uri,
+            title=title,
+            attributes=attributes,
+            valid_time=valid_time,
+            transaction_time=transaction_time,
+        )
+    )
 
 
 def summarize_journal_slice(

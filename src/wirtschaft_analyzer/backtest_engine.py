@@ -1,5 +1,5 @@
 # File: src/wirtschaft_analyzer/backtest_engine.py
-# Version: 0.3.7 | Release Date: 2026-12-02
+# Version: 0.3.8 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
 # EN: Look-ahead-free Bitemporal Replay backtesting engine with Train/Test split, skill evolution, and economics.
@@ -14,11 +14,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from wirtschaft_analyzer.backtest_helpers import (
+    bind_pipeline_tickers,
+    ingest_graph_observation,
     parse_step_dt,
-    resolve_canonical_map,
     semver_next,
     summarize_journal_slice,
-    upsert_graph_event_node,
 )
 from wirtschaft_analyzer.capital_tracker import compute_cumulative_capital_report
 from wirtschaft_analyzer.historical_news import HistoricalNewsCache, HistoricalNewsCollector, HistoricalNewsItem
@@ -119,31 +119,26 @@ class BitemporalBacktestEngine:
                 prev_px = prev_close_by_ticker.get(tkr, bar.open_price or bar.close_price)
                 delta_pct = ((bar.close_price - prev_px) / prev_px * 100.0) if prev_px > 0 else 0.0
                 prev_close_by_ticker[tkr] = bar.close_price
+                pipe._latest_price_by_ticker[tkr] = float(bar.close_price)
 
-                for target in [pipe] + list(vars(pipe).values()):
-                    px_map = getattr(target, "latest_price_by_ticker", None) if target is not None else None
-                    if isinstance(px_map, dict):
-                        px_map[tkr] = bar.close_price
-
-                upsert_graph_event_node(
+                ingest_graph_observation(
                     pipe.graph,
-                    node_id=f"hist_px:{tkr}:{bar.bar_date}",
                     canonical_id=canonical_map[tkr],
-                    canonical_name=tkr,
-                    node_type="equity_quote",
-                    valid_time=step_dt,
+                    source_id=f"hist_price:{bar.source}",
+                    raw_uri=f"urn:hist_price:{tkr}:{bar.bar_date}",
+                    title=tkr,
                     attributes={
                         "ticker": tkr,
                         "price": bar.close_price,
-                        "close": bar.close_price,
-                        "open": bar.open_price,
-                        "high": bar.high_price,
-                        "low": bar.low_price,
+                        "open_price": bar.open_price,
+                        "high_price": bar.high_price,
+                        "low_price": bar.low_price,
                         "volume": bar.volume,
                         "delta_pct": round(delta_pct, 4),
-                        "change_pct": round(delta_pct, 4),
                         "bar_date": bar.bar_date,
                     },
+                    valid_time=step_dt,
+                    transaction_time=step_dt,
                 )
 
             headlines: List[HistoricalNewsItem] = news_cache.get_headlines_up_to(
@@ -154,21 +149,21 @@ class BitemporalBacktestEngine:
             )
             for item in headlines:
                 injected_news += 1
-                upsert_graph_event_node(
+                ingest_graph_observation(
                     pipe.graph,
-                    node_id=f"hist_news:{item.headline_hash}",
                     canonical_id=f"news:{item.headline_hash}",
-                    canonical_name=item.title,
-                    node_type="news_headline",
-                    valid_time=datetime.fromisoformat(item.published_at),
+                    source_id=f"hist_news:{item.source_name}",
+                    raw_uri=item.link or f"urn:hist_news:{item.headline_hash}",
+                    title=item.title,
                     attributes={
-                        "matched_ticker": tkr,
-                        "ticker": tkr,
                         "headline": item.title,
                         "sentiment_score": item.sentiment_score,
+                        "matched_ticker": tkr,
+                        "ticker": tkr,
                         "published_at": item.published_at,
-                        "source": item.source_name,
                     },
+                    valid_time=datetime.fromisoformat(item.published_at),
+                    transaction_time=step_dt,
                 )
         return injected_news
 
@@ -263,7 +258,7 @@ class BitemporalBacktestEngine:
                 enable_semantic_predictor=not self.config.offline_symbolic,
                 strategy_config_path=self.config.strategy_config_path,
             )
-            canonical_map = resolve_canonical_map(pipe, tickers)
+            canonical_map = bind_pipeline_tickers(pipe, tickers)
             prev_close: Dict[str, float] = {}
             evolution_history: List[Dict[str, Any]] = []
             current_step_label = ["0/0"]
@@ -401,7 +396,7 @@ class BitemporalBacktestEngine:
                 self.progress.complete_stage("метрики готовы")
 
             return {
-                "version": "0.3.7",
+                "version": "0.3.8",
                 "generated_at": datetime.now(timezone.utc).isoformat(),
                 "mode": "offline_symbolic" if self.config.offline_symbolic else f"hybrid_llm ({cur_model})",
                 "depth": {
