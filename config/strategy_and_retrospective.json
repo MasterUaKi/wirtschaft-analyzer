@@ -16,6 +16,13 @@
     "enable_llm_threshold_tuning": true,
     "min_matched_headlines_for_directional": 3
   },
+  "historical_depth": {
+    "depth": "1mo",
+    "supported_presets": ["1h", "1d", "1mo", "1y"],
+    "explicit_start_date": null,
+    "explicit_end_date": null,
+    "force_refresh": false
+  },
   "calibration": {
     "enabled": true,
     "min_samples": 3,

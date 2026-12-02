@@ -2,8 +2,8 @@
 # Version: 0.3.6 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Date-windowed historical RSS news collector, sentiment scorer, and look-ahead-safe SQLite cache.
-# DE: Zeitfenster-Sammler für historische RSS-Nachrichten, Sentiment-Scorer und Look-Ahead-sicherer SQLite-Cache.
+# EN: Date-windowed historical RSS news collector supporting hourly, daily, monthly, and yearly depth.
+# DE: Zeitfenster-Sammler für historische RSS-Nachrichten mit stündlicher, täglicher, monatlicher und jährlicher Tiefe.
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 import httpx
+
+from wirtschaft_analyzer.history_depth import HistoricalDepthSpec, load_historical_depth_config
 
 POSITIVE_TOKENS = {
     "beat", "beats", "surge", "surges", "rally", "rallies", "growth", "profit", "upgrade", "upgraded",
@@ -49,10 +51,6 @@ class HistoricalNewsItem:
 
 
 def score_headline_sentiment(title: str) -> float:
-    """
-    EN: Deterministic lexical sentiment scorer in [-1.0, +1.0] for English and German financial headlines.
-    DE: Deterministischer lexikalischer Sentiment-Scorer in [-1.0, +1.0] für englische und deutsche Schlagzeilen.
-    """
     words = re.findall(r"[a-zA-ZäöüÄÖÜß]+", str(title or "").lower())
     if not words:
         return 0.0
@@ -71,10 +69,6 @@ def make_headline_hash(ticker: str, title: str, published_day: str) -> str:
 
 
 def iter_date_windows(start_date: date, end_date: date, window_days: int = 7) -> List[Tuple[date, date]]:
-    """
-    EN: Splits [start_date, end_date] into contiguous sub-windows so Google News RSS returns dense history.
-    DE: Zerlegt [start_date, end_date] in Teilfenster, damit Google News RSS dichte historische Treffer liefert.
-    """
     if end_date < start_date:
         return []
     step = max(1, int(window_days))
@@ -93,10 +87,12 @@ def parse_google_news_rss_items(
     *,
     min_date: Optional[date] = None,
     max_date: Optional[date] = None,
+    min_dt: Optional[datetime] = None,
+    max_dt: Optional[datetime] = None,
 ) -> List[HistoricalNewsItem]:
     """
-    EN: Parses Google News RSS XML into deduplicated HistoricalNewsItem records with UTC `published_at`.
-    DE: Parst Google-News-RSS-XML in deduplizierte HistoricalNewsItem-Einträge mit UTC-Zeitstempel.
+    EN: Parses Google News RSS XML into deduplicated HistoricalNewsItem records filtered by date or UTC datetime.
+    DE: Parst Google-News-RSS-XML in deduplizierte HistoricalNewsItem-Einträge mit Datums-/Zeitstempelfilter.
     """
     if not xml_text or "<item>" not in xml_text:
         return []
@@ -129,6 +125,10 @@ def parse_google_news_rss_items(
         if min_date is not None and pub_day < min_date:
             continue
         if max_date is not None and pub_day > max_date:
+            continue
+        if min_dt is not None and dt_pub < min_dt:
+            continue
+        if max_dt is not None and dt_pub > max_dt:
             continue
 
         h_id = make_headline_hash(t_up, raw_title, pub_day.isoformat())
@@ -216,15 +216,13 @@ class HistoricalNewsCache:
         *,
         as_of_dt: datetime,
         lookback_days: int = 7,
+        lookback_seconds: Optional[int] = None,
     ) -> List[HistoricalNewsItem]:
-        """
-        EN: Returns cached headlines for `ticker` published in `[as_of_dt - lookback_days, as_of_dt]`.
-            Strictly excludes any future headlines (`published_at > as_of_dt`).
-        DE: Gibt gespeicherte Schlagzeilen für `ticker` im Fenster `[as_of_dt - lookback_days, as_of_dt]` zurück.
-            Schließt zukünftige Meldungen (`published_at > as_of_dt`) strikt aus.
-        """
         end_utc = as_of_dt.astimezone(timezone.utc) if as_of_dt.tzinfo else as_of_dt.replace(tzinfo=timezone.utc)
-        start_utc = end_utc - timedelta(days=max(1, int(lookback_days)))
+        if lookback_seconds is not None:
+            start_utc = end_utc - timedelta(seconds=max(60, int(lookback_seconds)))
+        else:
+            start_utc = end_utc - timedelta(days=max(1, int(lookback_days)))
         cur = self.conn.execute(
             """
             SELECT * FROM historical_news
@@ -254,8 +252,8 @@ class HistoricalNewsCache:
 
 class HistoricalNewsCollector:
     """
-    EN: Queries date-filtered Google News RSS endpoints across sub-windows and populates HistoricalNewsCache.
-    DE: Fragt datumsgefilterte Google-News-RSS-Endpunkte über Teilfenster ab und befüllt HistoricalNewsCache.
+    EN: Queries date-filtered Google News RSS endpoints across configured depth windows ('1h', '1d', '1mo', '1y').
+    DE: Fragt datumsgefilterte Google-News-RSS-Endpunkte für konfigurierte Tiefenfenster ('1h', '1d', '1mo', '1y') ab.
     """
 
     def __init__(
@@ -293,6 +291,8 @@ class HistoricalNewsCollector:
         start_date: date,
         end_date: date,
         window_days: int = 7,
+        min_dt: Optional[datetime] = None,
+        max_dt: Optional[datetime] = None,
     ) -> int:
         t_up = ticker.upper()
         is_de = t_up.endswith(".DE")
@@ -318,6 +318,8 @@ class HistoricalNewsCollector:
                             resp.text,
                             min_date=w_start,
                             max_date=w_end,
+                            min_dt=min_dt,
+                            max_dt=max_dt,
                         )
                         total_upserted += self.cache.upsert_items(items)
                 except Exception:
@@ -327,3 +329,35 @@ class HistoricalNewsCollector:
                 await client.aclose()
 
         return total_upserted
+
+    async def collect_for_depth(
+        self,
+        ticker_queries: Dict[str, str],
+        *,
+        depth_spec: Optional[str | int | Dict[str, Any] | HistoricalDepthSpec] = None,
+        config_path: str | Path = "config/strategy_and_retrospective.json",
+        reference_time: Optional[datetime] = None,
+    ) -> Dict[str, int]:
+        """
+        EN: Collects historical headlines for `{ticker: query}` using configured depth ('1h', '1d', '1mo', '1y').
+        DE: Sammelt historische Schlagzeilen für `{ticker: query}` anhand der konfigurierten Tiefe ('1h', '1d', '1mo', '1y').
+        """
+        win = load_historical_depth_config(
+            config_path=config_path,
+            depth_override=depth_spec,
+            reference_time=reference_time,
+        )
+        use_exact_dt = win.spec.unit == "hour"
+        summary: Dict[str, int] = {}
+        for ticker, q_term in ticker_queries.items():
+            cnt = await self.collect_ticker_news_history(
+                ticker,
+                query_term=q_term,
+                start_date=win.start_date,
+                end_date=win.end_date,
+                window_days=win.spec.news_window_days,
+                min_dt=win.start_dt if use_exact_dt else None,
+                max_dt=win.end_dt if use_exact_dt else None,
+            )
+            summary[ticker.upper()] = cnt
+        return summary

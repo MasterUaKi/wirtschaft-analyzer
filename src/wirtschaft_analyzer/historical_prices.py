@@ -2,14 +2,13 @@
 # Version: 0.3.6 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Historical daily OHLCV quote collector and SQLite cache (Stooq CSV + Yahoo Finance JSON fallback).
-# DE: Historischer Tageskurs-Sammler (OHLCV) und SQLite-Cache (Stooq-CSV + Yahoo-Finance-JSON-Fallback).
+# EN: Historical OHLCV quote collector and SQLite cache supporting hourly, daily, monthly, and yearly depth.
+# DE: Historischer OHLCV-Kurs-Sammler und SQLite-Cache für stündliche, tägliche, monatliche und jährliche Tiefe.
 
 from __future__ import annotations
 
 import csv
 import io
-import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
@@ -17,16 +16,18 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 import httpx
 
+from wirtschaft_analyzer.history_depth import HistoricalDepthSpec, load_historical_depth_config
+
 
 @dataclass(frozen=True)
 class HistoricalPriceBar:
     """
-    EN: Single daily OHLCV price bar for an equity ticker.
-    DE: Einzelne tägliche OHLCV-Kurskerze für einen Aktientitel.
+    EN: Single OHLCV price bar (daily YYYY-MM-DD or intraday ISO-8601 UTC timestamp).
+    DE: Einzelne OHLCV-Kurskerze (täglich YYYY-MM-DD oder untertägiger ISO-8601-UTC-Zeitstempel).
     """
 
     ticker: str
-    bar_date: str  # YYYY-MM-DD
+    bar_date: str
     open_price: float
     high_price: float
     low_price: float
@@ -88,10 +89,15 @@ def parse_stooq_historical_csv(ticker: str, csv_text: str) -> List[HistoricalPri
     return bars
 
 
-def parse_yahoo_historical_json(ticker: str, payload: Dict[str, Any]) -> List[HistoricalPriceBar]:
+def parse_yahoo_historical_json(
+    ticker: str,
+    payload: Dict[str, Any],
+    *,
+    intraday: bool = False,
+) -> List[HistoricalPriceBar]:
     """
-    EN: Parses Yahoo Finance v8 chart JSON response (`interval=1d`) into sorted daily OHLCV bars.
-    DE: Parst eine Yahoo-Finance-v8-Chart-JSON-Antwort (`interval=1d`) in sortierte OHLCV-Kerzen.
+    EN: Parses Yahoo Finance v8 chart JSON response (`interval=1d`, `1h`, or `5m`) into sorted OHLCV bars.
+    DE: Parst eine Yahoo-Finance-v8-Chart-JSON-Antwort (`interval=1d`, `1h` oder `5m`) in sortierte OHLCV-Kerzen.
     """
     chart = payload.get("chart") if isinstance(payload, dict) else None
     results = chart.get("result") if isinstance(chart, dict) else None
@@ -110,13 +116,13 @@ def parse_yahoo_historical_json(ticker: str, payload: Dict[str, Any]) -> List[Hi
     closes = quote.get("close") or []
     volumes = quote.get("volume") or []
 
-    bars_by_date: Dict[str, HistoricalPriceBar] = {}
+    bars_by_key: Dict[str, HistoricalPriceBar] = {}
     for idx, ts in enumerate(timestamps):
         if ts is None or idx >= len(closes) or closes[idx] is None:
             continue
         try:
             dt_utc = datetime.fromtimestamp(int(ts), tz=timezone.utc)
-            day_str = dt_utc.date().isoformat()
+            bar_key = dt_utc.isoformat() if intraday else dt_utc.date().isoformat()
             c_val = float(closes[idx])
             if c_val <= 0.0:
                 continue
@@ -127,9 +133,9 @@ def parse_yahoo_historical_json(ticker: str, payload: Dict[str, Any]) -> List[Hi
         except (TypeError, ValueError, OSError):
             continue
 
-        bars_by_date[day_str] = HistoricalPriceBar(
+        bars_by_key[bar_key] = HistoricalPriceBar(
             ticker=ticker.upper(),
-            bar_date=day_str,
+            bar_date=bar_key,
             open_price=round(o_val, 6),
             high_price=round(h_val, 6),
             low_price=round(l_val, 6),
@@ -138,13 +144,13 @@ def parse_yahoo_historical_json(ticker: str, payload: Dict[str, Any]) -> List[Hi
             source="yahoo_chart_json",
         )
 
-    return [bars_by_date[k] for k in sorted(bars_by_date.keys())]
+    return [bars_by_key[k] for k in sorted(bars_by_key.keys())]
 
 
 class HistoricalPriceCache:
     """
-    EN: SQLite-backed store for historical daily OHLCV bars enabling fast offline Bitemporal Replay.
-    DE: SQLite-Speicher für historische Tageskurse zur schnellen Offline-Simulation (Bitemporal Replay).
+    EN: SQLite-backed store for historical OHLCV bars enabling fast offline Bitemporal Replay.
+    DE: SQLite-Speicher für historische Kurskerzen zur schnellen Offline-Simulation (Bitemporal Replay).
     """
 
     def __init__(self, db_path: Path | str = "data/historical_cache/prices.db") -> None:
@@ -218,17 +224,17 @@ class HistoricalPriceCache:
         self,
         ticker: str,
         *,
-        start_date: Optional[date | str] = None,
-        end_date: Optional[date | str] = None,
+        start_date: Optional[date | datetime | str] = None,
+        end_date: Optional[date | datetime | str] = None,
     ) -> List[HistoricalPriceBar]:
         clauses = ["ticker = ?"]
         params: List[Any] = [ticker.upper()]
         if start_date is not None:
-            s_str = start_date.isoformat() if isinstance(start_date, date) else str(start_date)[:10]
+            s_str = start_date.isoformat() if isinstance(start_date, (date, datetime)) else str(start_date)
             clauses.append("bar_date >= ?")
             params.append(s_str)
         if end_date is not None:
-            e_str = end_date.isoformat() if isinstance(end_date, date) else str(end_date)[:10]
+            e_str = end_date.isoformat() if isinstance(end_date, (date, datetime)) else str(end_date)
             clauses.append("bar_date <= ?")
             params.append(e_str)
 
@@ -248,12 +254,12 @@ class HistoricalPriceCache:
             for r in cur.fetchall()
         ]
 
-    def get_bar_on_or_before(self, ticker: str, as_of_date: date | str) -> Optional[HistoricalPriceBar]:
+    def get_bar_on_or_before(self, ticker: str, as_of_date: date | datetime | str) -> Optional[HistoricalPriceBar]:
         """
         EN: Returns the latest available bar on or before `as_of_date` (strictly prevents look-ahead bias).
         DE: Liefert die letzte verfügbare Kerze am oder vor `as_of_date` (verhindert Look-Ahead-Bias).
         """
-        d_str = as_of_date.isoformat() if isinstance(as_of_date, date) else str(as_of_date)[:10]
+        d_str = as_of_date.isoformat() if isinstance(as_of_date, (date, datetime)) else str(as_of_date)
         cur = self.conn.execute(
             "SELECT * FROM daily_bars WHERE ticker = ? AND bar_date <= ? ORDER BY bar_date DESC LIMIT 1",
             (ticker.upper(), d_str),
@@ -276,13 +282,13 @@ class HistoricalPriceCache:
         self,
         tickers: Sequence[str],
         *,
-        start_date: date | str,
-        end_date: date | str,
+        start_date: date | datetime | str,
+        end_date: date | datetime | str,
     ) -> List[str]:
         if not tickers:
             return []
-        s_str = start_date.isoformat() if isinstance(start_date, date) else str(start_date)[:10]
-        e_str = end_date.isoformat() if isinstance(end_date, date) else str(end_date)[:10]
+        s_str = start_date.isoformat() if isinstance(start_date, (date, datetime)) else str(start_date)
+        e_str = end_date.isoformat() if isinstance(end_date, (date, datetime)) else str(end_date)
         norm_tickers = [t.upper() for t in tickers]
         placeholders = ",".join("?" for _ in norm_tickers)
         sql = (
@@ -296,10 +302,8 @@ class HistoricalPriceCache:
 
 class HistoricalPriceCollector:
     """
-    EN: Downloads historical daily quotes from Stooq CSV (with Yahoo Finance JSON fallback)
-        and populates HistoricalPriceCache.
-    DE: Lädt historische Tageskurse von Stooq CSV (mit Yahoo-Finance-JSON-Fallback)
-        und befüllt HistoricalPriceCache.
+    EN: Downloads historical quotes from Stooq CSV or Yahoo Finance JSON across configured depth windows.
+    DE: Lädt historische Kurse von Stooq CSV oder Yahoo Finance JSON für konfigurierte Tiefenfenster.
     """
 
     def __init__(
@@ -319,10 +323,13 @@ class HistoricalPriceCollector:
         *,
         start_date: date,
         end_date: date,
+        interval: str = "1d",
         force_refresh: bool = False,
     ) -> List[HistoricalPriceBar]:
         t_up = ticker.upper()
-        if not force_refresh:
+        is_intraday = interval in {"1m", "2m", "5m", "15m", "30m", "60m", "1h"}
+
+        if not force_refresh and not is_intraday:
             cached = self.cache.get_bars(t_up, start_date=start_date, end_date=end_date)
             expected_days = max(1, (end_date - start_date).days)
             if len(cached) >= max(1, int(expected_days * 0.55)):
@@ -338,7 +345,7 @@ class HistoricalPriceCollector:
         p2 = int(datetime.combine(end_date, time.max, tzinfo=timezone.utc).timestamp())
         yahoo_url = (
             f"https://query1.finance.yahoo.com/v8/finance/chart/{yahoo_sym}"
-            f"?period1={p1}&period2={p2}&interval=1d"
+            f"?period1={p1}&period2={p2}&interval={interval}"
         )
 
         headers = {"User-Agent": "Mozilla/5.0 (compatible; WirtschaftAnalyzer/0.3.6)"}
@@ -347,18 +354,19 @@ class HistoricalPriceCollector:
 
         bars: List[HistoricalPriceBar] = []
         try:
-            try:
-                resp = await client.get(stooq_url)
-                if resp.status_code == 200 and "Date" in resp.text:
-                    bars = parse_stooq_historical_csv(t_up, resp.text)
-            except Exception:
-                bars = []
+            if not is_intraday:
+                try:
+                    resp = await client.get(stooq_url)
+                    if resp.status_code == 200 and "Date" in resp.text:
+                        bars = parse_stooq_historical_csv(t_up, resp.text)
+                except Exception:
+                    bars = []
 
             if not bars:
                 try:
                     y_resp = await client.get(yahoo_url)
                     if y_resp.status_code == 200:
-                        bars = parse_yahoo_historical_json(t_up, y_resp.json())
+                        bars = parse_yahoo_historical_json(t_up, y_resp.json(), intraday=is_intraday)
                 except Exception:
                     bars = []
         finally:
@@ -367,23 +375,37 @@ class HistoricalPriceCollector:
 
         if bars:
             self.cache.upsert_bars(bars)
+        if is_intraday:
+            return bars
         return self.cache.get_bars(t_up, start_date=start_date, end_date=end_date)
 
-    async def sync_watchlist_history(
+    async def collect_for_depth(
         self,
         tickers: Sequence[str],
         *,
-        start_date: date,
-        end_date: date,
-        force_refresh: bool = False,
+        depth_spec: Optional[str | int | Dict[str, Any] | HistoricalDepthSpec] = None,
+        config_path: str | Path = "config/strategy_and_retrospective.json",
+        reference_time: Optional[datetime] = None,
+        force_refresh: Optional[bool] = None,
     ) -> Dict[str, int]:
+        """
+        EN: Collects historical price bars for all `tickers` using the configured depth ('1h', '1d', '1mo', '1y').
+        DE: Sammelt historische Kurskerzen für alle `tickers` anhand der konfigurierten Tiefe ('1h', '1d', '1mo', '1y').
+        """
+        win = load_historical_depth_config(
+            config_path=config_path,
+            depth_override=depth_spec,
+            reference_time=reference_time,
+        )
+        refresh = win.spec.force_refresh if force_refresh is None else bool(force_refresh)
         summary: Dict[str, int] = {}
         for ticker in tickers:
             bars = await self.fetch_ticker_history(
                 ticker,
-                start_date=start_date,
-                end_date=end_date,
-                force_refresh=force_refresh,
+                start_date=win.start_date,
+                end_date=win.end_date,
+                interval=win.spec.bar_interval,
+                force_refresh=refresh,
             )
             summary[ticker.upper()] = len(bars)
         return summary
