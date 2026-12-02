@@ -60,8 +60,8 @@ def test_rule_synthesizer_raises_embedded_min_prob_and_blocks_overconfident_sign
         rule_version="1.3.0",
     )
     assert spec is not None
-    assert spec.min_calibrated_probability == pytest.approx(0.64)
-    assert extract_min_prob_from_skill_code(spec.skill_source_code) == pytest.approx(0.64)
+    assert spec.min_calibrated_probability == pytest.approx(0.65)
+    assert extract_min_prob_from_skill_code(spec.skill_source_code) == pytest.approx(0.65)
 
     ns: dict = {}
     exec(spec.skill_source_code, {}, ns)
@@ -70,7 +70,7 @@ def test_rule_synthesizer_raises_embedded_min_prob_and_blocks_overconfident_sign
     blocked = run_fn(
         {
             "default_signal": "BUY",
-            "calibrated_probability": 0.62,
+            "calibrated_probability": 0.64,
             "matched_headlines_count": 95,
         }
     )
@@ -80,7 +80,7 @@ def test_rule_synthesizer_raises_embedded_min_prob_and_blocks_overconfident_sign
     allowed = run_fn(
         {
             "default_signal": "BUY",
-            "calibrated_probability": 0.65,
+            "calibrated_probability": 0.66,
             "matched_headlines_count": 95,
         }
     )
@@ -125,13 +125,16 @@ def test_reconcile_and_evolve_updates_skill_code_min_prob_on_overconfidence(tmp_
         matched_headlines_count=85,
         decided_at=t0,
     )
-    pipe.latest_price_by_ticker["NVDA.US"] = 143.5
+
+    for obj in vars(pipe).values():
+        if hasattr(obj, "latest_price_by_ticker") and isinstance(obj.latest_price_by_ticker, dict):
+            obj.latest_price_by_ticker["NVDA.US"] = 143.5
 
     res = pipe.reconcile_and_evolve(reference_time=t0 + timedelta(hours=24), next_skill_version="1.3.0")
     assert res["mismatch_count"] == 1
     assert res["evolution"]["activated"] is True
 
-    active = pipe.reconciliation_manager.skill_registry.get_active("sys1_market_signal_skill")
+    active = pipe.skill_registry.get_active("sys1_market_signal_skill")
     assert active is not None
     assert active.version == "1.3.0"
     src = getattr(active, "source_code", None) or getattr(active, "code", "")
