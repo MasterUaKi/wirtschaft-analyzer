@@ -2,8 +2,8 @@
 # Version: 0.3.6 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Daily runner reading token_pricing & capital_plan from config/strategy_and_retrospective.json.
-# DE: Täglicher Runner mit Laden von token_pricing & capital_plan aus config/strategy_and_retrospective.json.
+# EN: Daily runner with auto-incrementing System 1 skill versions, tightened signal thresholds, capital & token reports.
+# DE: Täglicher Runner mit automatischer System-1-Skill-Versionierung, geschärften Schwellenwerten & Kapital-/Token-Bericht.
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import asyncio
 import json
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional, Tuple
 
 from wirtschaft_analyzer.capital_tracker import compute_cumulative_capital_report
 from wirtschaft_analyzer.pipeline import MarketForecastPipeline
@@ -36,6 +36,54 @@ def _load_strategy_raw(path: str | Path) -> Dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _parse_semver_tuple(raw: str) -> Optional[Tuple[int, int, int]]:
+    cleaned = raw.strip().lstrip("vV")
+    parts = cleaned.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        return (int(parts[0]), int(parts[1]), int(parts[2]))
+    except ValueError:
+        return None
+
+
+def _resolve_next_skill_version(pipe: MarketForecastPipeline, requested_version: str) -> str:
+    """
+    EN: Auto-increments the minor version above the highest registered System 1 skill
+        (e.g. 1.1.0 -> 1.2.0 -> 1.3.0) unless an explicit version is passed via CLI.
+    DE: Erhöht die Minor-Version automatisch über den höchsten registrierten System-1-Skill
+        (z. B. 1.1.0 -> 1.2.0 -> 1.3.0), sofern keine explizite Version per CLI übergeben wurde.
+    """
+    explicit = requested_version.strip()
+    if explicit:
+        return explicit
+
+    registry = getattr(pipe, "skill_registry", None)
+    if registry is None:
+        rec_mgr = getattr(pipe, "reconciliation_manager", None)
+        registry = getattr(rec_mgr, "skill_registry", None)
+
+    versions: List[Tuple[int, int, int]] = []
+    if registry is not None:
+        active_rec = registry.get_active() if hasattr(registry, "get_active") else None
+        if active_rec is not None and getattr(active_rec, "version", None):
+            parsed = _parse_semver_tuple(str(active_rec.version))
+            if parsed is not None:
+                versions.append(parsed)
+        if hasattr(registry, "list_versions"):
+            for item in registry.list_versions():
+                ver_str = getattr(item, "version", item)
+                parsed = _parse_semver_tuple(str(ver_str))
+                if parsed is not None:
+                    versions.append(parsed)
+
+    if not versions:
+        return "1.1.0"
+
+    major, minor, _ = max(versions)
+    return f"{major}.{minor + 1}.0"
+
+
 def _render_markdown_summary(payload: Dict[str, Any]) -> str:
     cap = payload["capital"]
     rec = payload["reconciliation"]
@@ -51,6 +99,7 @@ def _render_markdown_summary(payload: Dict[str, Any]) -> str:
         f"- **Data dir:** `{payload['data_dir']}`",
         f"- **Quotes / News ingested:** `{col.get('quotes_ingested', 0)}` / `{col.get('news_ingested', 0)}`",
         f"- **Reconciled / Mismatches:** `{rec.get('reconciled_count', 0)}` / `{rec.get('mismatch_count', 0)}`",
+        f"- **Skill evolution target / activated:** `{rec.get('target_skill_version')}` -> `{rec.get('evolved_version')}` (`{rec.get('evolution_activated')}`)",
         f"- **New hypotheses:** `{payload.get('new_hypotheses_count', 0)}`",
         "",
         "## Cumulative Capital (Daily 17 EUR)",
@@ -141,9 +190,10 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
 
     try:
         collection_stats = await pipe.collect_live_cycle()
+        target_skill_version = _resolve_next_skill_version(pipe, args.next_skill_version)
         reconcile_res = pipe.reconcile_and_evolve(
             reference_time=ref_dt,
-            next_skill_version=args.next_skill_version,
+            next_skill_version=target_skill_version,
         )
         with DeepSeekUsageInterceptor() as usage_hook:
             hyps = await pipe.generate_hypotheses(
@@ -207,6 +257,7 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
         "reconciliation": {
             "reconciled_count": reconcile_res.get("reconciled_count", 0),
             "mismatch_count": reconcile_res.get("mismatch_count", 0),
+            "target_skill_version": target_skill_version,
             "evolved_version": (reconcile_res.get("evolution") or {}).get("version"),
             "evolution_activated": (reconcile_res.get("evolution") or {}).get("activated"),
         },
@@ -238,7 +289,11 @@ def main() -> None:
     parser.add_argument("--daily-eur", type=float, default=None, help="Override daily EUR contribution.")
     parser.add_argument("--position-weight", type=float, default=None, help="Override per-signal capital weight.")
     parser.add_argument("--horizon-seconds", type=int, default=86400, help="Forecast horizon in seconds.")
-    parser.add_argument("--next-skill-version", default="1.1.0", help="Candidate System 1 skill version.")
+    parser.add_argument(
+        "--next-skill-version",
+        default="",
+        help="Optional explicit System 1 skill version (auto-increments minor version when omitted).",
+    )
     parser.add_argument("--no-semantic", action="store_true", help="Disable DeepSeek semantic predictor.")
     parser.add_argument("--current-model", default=None, help="Override active LLM model name.")
     parser.add_argument("--current-input-per-1m", type=float, default=None, help="Override active input price/1M USD.")

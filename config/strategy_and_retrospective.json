@@ -24,10 +24,10 @@
     "cache_fallback_endpoints": true
   },
   "signal_policy": {
-    "min_calibrated_probability": 0.60,
-    "min_buy_delta_pct": 0.50,
-    "max_sell_delta_pct": -0.50,
-    "min_matched_headlines": 3,
+    "min_calibrated_probability": 0.62,
+    "min_buy_delta_pct": 0.80,
+    "max_sell_delta_pct": -0.80,
+    "min_matched_headlines": 25,
     "allow_fallback_assisted_signals": true,
     "hold_on_stale_data": true,
     "hold_on_low_headline_count": true
