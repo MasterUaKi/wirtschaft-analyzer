@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/rule_synthesizer.py
-# Version: 0.3.6 | Release Date: 2026-12-02
+# Version: 0.3.10 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: [https://github.com/MasterUaKi/wirtschaft-analyzer](https://github.com/MasterUaKi/wirtschaft-analyzer)
-# EN: System 2 rule and System 1 skill code synthesizer delegating min_prob tuning to LLMThresholdAdvisor.
-# DE: System-2-Regel- und System-1-Skill-Synthesizer mit Delegation der min_prob-Anpassung an LLMThresholdAdvisor.
+# EN: Config-driven System 2 rule and System 1 skill synthesizer adapting min_prob inside configured corridor.
+# DE: Konfigurationsgesteuerter System-2-Regel- und System-1-Skill-Synthesizer für min_prob im Korridor.
 
 from __future__ import annotations
 
@@ -11,12 +11,16 @@ import copy
 import json
 import math
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 from pydantic import BaseModel, Field
 
-from wirtschaft_analyzer.llm_threshold_advisor import LLMThresholdAdvisor
+from wirtschaft_analyzer.llm_threshold_advisor import (
+    LLMThresholdAdvisor,
+    clamp_min_prob_corridor,
+    load_threshold_adaptation_config,
+)
 from wirtschaft_analyzer.retrospective import MonthlyRetrospectiveReport
 from wirtschaft_analyzer.strategy_signals import StrategyConfig, load_strategy_config
 
@@ -32,7 +36,7 @@ class System1RuleSpec(BaseModel):
     synthesized_at: str
     source_period_start: str
     source_period_end: str
-    min_calibrated_probability: float = 0.60
+    min_calibrated_probability: float = 0.62
     min_buy_delta_pct: float = 0.50
     max_sell_delta_pct: float = -0.50
     min_matched_headlines: int = 3
@@ -77,12 +81,74 @@ def extract_min_prob_from_skill_code(source_code: str) -> Optional[float]:
         return None
 
 
+def _obs_to_dict(obs: Any) -> Dict[str, Any]:
+    if hasattr(obs, "model_dump"):
+        return obs.model_dump()
+    if isinstance(obs, dict):
+        return dict(obs)
+    return {
+        "record_id": getattr(obs, "record_id", ""),
+        "subject_id": getattr(obs, "subject_id", ""),
+        "predicted_direction": getattr(obs, "predicted_direction", "FLAT"),
+        "actual_direction": getattr(obs, "actual_direction", "FLAT"),
+        "action_signal": getattr(obs, "action_signal", "HOLD"),
+        "predicted_delta_pct": getattr(obs, "predicted_delta_pct", 0.0),
+        "actual_delta_pct": getattr(obs, "actual_delta_pct", 0.0),
+        "calibrated_probability": getattr(obs, "calibrated_probability", 0.0),
+        "matched_headlines_count": getattr(obs, "matched_headlines_count", 0),
+        "used_fallback": getattr(obs, "used_fallback", False),
+        "observed_at": getattr(obs, "observed_at", None),
+        "decided_at": getattr(obs, "decided_at", None),
+        "verified_at": getattr(obs, "verified_at", None),
+    }
+
+
+def _extract_obs_timestamp(row: Dict[str, Any]) -> Optional[datetime]:
+    for key in ("verified_at", "observed_at", "decided_at", "timestamp"):
+        val = row.get(key)
+        if isinstance(val, datetime):
+            return val.astimezone(timezone.utc) if val.tzinfo else val.replace(tzinfo=timezone.utc)
+        if isinstance(val, str) and val.strip():
+            try:
+                parsed = datetime.fromisoformat(val.strip())
+                return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            except ValueError:
+                continue
+    return None
+
+
+def select_recent_mismatches(
+    observations: Sequence[Any],
+    *,
+    max_recent: int = 12,
+    recent_days: int = 4,
+) -> List[Dict[str, Any]]:
+    """
+    EN: Selects only the most recent mismatch observations (by timestamp window and tail cap)
+        so stale historical misses do not cause cumulative threshold ratchet drift.
+    DE: Wählt nur die aktuellsten Abweichungen (nach Zeitfenster und Maximalanzahl),
+        damit veraltete historische Fehlschläge keinen Ratchet-Drift verursachen.
+    """
+    rows = [_obs_to_dict(o) for o in observations]
+    if not rows:
+        return []
+
+    dated_pairs = [(r, _extract_obs_timestamp(r)) for r in rows]
+    valid_ts = [ts for _, ts in dated_pairs if ts is not None]
+    if valid_ts:
+        latest_ts = max(valid_ts)
+        cutoff = latest_ts - timedelta(days=max(1, int(recent_days)))
+        rows = [r for r, ts in dated_pairs if ts is None or ts >= cutoff]
+
+    return rows[-max(1, int(max_recent)) :]
+
+
 class System2RuleSynthesizer:
     """
     EN: Synthesizes updated System 1 parameters and executable `run_system1(ctx)` skill code
-        from monthly retrospective reports and LLM-guided overconfidence mismatch analysis.
+        using config-defined `threshold_adaptation` corridor and window settings.
     DE: Synthetisiert aktualisierte System-1-Parameter und ausführbaren `run_system1(ctx)`-Skill-Code
-        aus Monatsretrospektiven und LLM-gestützter Überkonfidenz-Analyse.
+        auf Basis der konfigurierten `threshold_adaptation`-Parameter.
     """
 
     def __init__(
@@ -98,9 +164,13 @@ class System2RuleSynthesizer:
 
         raw = self.base_config.raw if isinstance(self.base_config.raw, dict) else {}
         fc_cfg = raw.get("forecasting") if isinstance(raw.get("forecasting"), dict) else {}
-        model_name = str(fc_cfg.get("semantic_model") or "deepseek-v4-pro")
+        model_name = str(fc_cfg.get("semantic_model") or "deepseek-reasoner")
         self.enable_llm_tuning = bool(fc_cfg.get("enable_llm_threshold_tuning", True))
-        self.threshold_advisor = threshold_advisor or LLMThresholdAdvisor(model_name=model_name)
+        self.adaptation = load_threshold_adaptation_config(raw_config=raw)
+        self.threshold_advisor = threshold_advisor or LLMThresholdAdvisor(
+            model_name=model_name,
+            adaptation_config=self.adaptation,
+        )
 
     @staticmethod
     def render_system1_skill_code(
@@ -109,12 +179,14 @@ class System2RuleSynthesizer:
         min_matched_headlines: int = 3,
         sentiment_shift_threshold: float = 0.25,
         block_fallback_signals: bool = False,
+        corridor_low: float = 0.62,
+        corridor_high: float = 0.68,
     ) -> str:
         """
         EN: Generates AST-safe executable Python source code for System 1 embedding `min_prob` gating.
         DE: Erzeugt AST-sicheren Python-Quellcode für System 1 inklusive `min_prob`-Wahrscheinlichkeitsschwelle.
         """
-        min_prob_val = round(_clamp(float(min_calibrated_probability), 0.50, 0.90), 4)
+        min_prob_val = clamp_min_prob_corridor(float(min_calibrated_probability), corridor_low, corridor_high)
         min_hl_val = max(0, int(min_matched_headlines))
         shift_val = round(_clamp(float(sentiment_shift_threshold), 0.05, 2.0), 4)
         block_fb_literal = "True" if bool(block_fallback_signals) else "False"
@@ -154,30 +226,10 @@ class System2RuleSynthesizer:
         *,
         current_min_prob: float = 0.60,
     ) -> List[Dict[str, Any]]:
-        """
-        EN: Filters mismatch observations where directional forecasts failed despite high calibrated probability.
-        DE: Filtert Abweichungen heraus, bei denen Richtungsprognosen trotz hoher kalibrierter Wahrscheinlichkeit fehlgingen.
-        """
         flagged: List[Dict[str, Any]] = []
         floor_prob = max(0.55, float(current_min_prob) - 0.02)
         for obs in observations:
-            if hasattr(obs, "model_dump"):
-                row = obs.model_dump()
-            elif isinstance(obs, dict):
-                row = dict(obs)
-            else:
-                row = {
-                    "subject_id": getattr(obs, "subject_id", ""),
-                    "predicted_direction": getattr(obs, "predicted_direction", "FLAT"),
-                    "actual_direction": getattr(obs, "actual_direction", "FLAT"),
-                    "action_signal": getattr(obs, "action_signal", "HOLD"),
-                    "predicted_delta_pct": getattr(obs, "predicted_delta_pct", 0.0),
-                    "actual_delta_pct": getattr(obs, "actual_delta_pct", 0.0),
-                    "calibrated_probability": getattr(obs, "calibrated_probability", 0.0),
-                    "matched_headlines_count": getattr(obs, "matched_headlines_count", 0),
-                    "used_fallback": getattr(obs, "used_fallback", False),
-                }
-
+            row = _obs_to_dict(obs)
             pred_dir = str(row.get("predicted_direction") or "FLAT").upper()
             act_dir = str(row.get("actual_direction") or "FLAT").upper()
             action_sig = str(row.get("action_signal") or "HOLD").upper()
@@ -186,9 +238,7 @@ class System2RuleSynthesizer:
             if pred_dir not in {"UP", "DOWN"} or pred_dir == act_dir:
                 continue
 
-            is_actionable_overconf = action_sig in {"BUY", "SELL"} and cal_prob >= float(current_min_prob)
-            is_directional_overconf = cal_prob >= floor_prob
-            if is_actionable_overconf or is_directional_overconf:
+            if (action_sig in {"BUY", "SELL"} and cal_prob >= float(current_min_prob)) or cal_prob >= floor_prob:
                 flagged.append(row)
         return flagged
 
@@ -202,52 +252,85 @@ class System2RuleSynthesizer:
         block_fallback_signals: bool = False,
         rule_id: str = "sys1_market_signal_skill",
         rule_version: str = "1.2.0",
+        recent_actionable_signals: Optional[int] = None,
+        max_recent_observations: Optional[int] = None,
+        recent_window_days: Optional[int] = None,
     ) -> Optional[System1RuleSpec]:
         """
-        EN: Delegates `min_calibrated_probability` tuning (e.g. 0.60 -> 0.62-0.65) to LLMThresholdAdvisor
-            and renders executable `run_system1(ctx)` code when overconfident mismatches occur.
-        DE: Delegiert die `min_calibrated_probability`-Anpassung (z. B. 0.60 -> 0.62-0.65) an LLMThresholdAdvisor
-            und erzeugt ausführbaren `run_system1(ctx)`-Code bei Überkonfidenz-Abweichungen.
+        EN: Adapts `min_calibrated_probability` inside configured corridor using recent mismatch slices,
+            preserving low-headline-coverage guards when misses had insufficient headlines.
+        DE: Passt `min_calibrated_probability` im konfigurierten Korridor an und erhält den Schutz gegen
+            zu geringe Schlagzeilenabdeckung bei Fehlschlägen mit wenigen Nachrichten.
         """
         raw_cfg = self.base_config.raw if isinstance(self.base_config.raw, dict) else {}
         policy = raw_cfg.get("signal_policy") if isinstance(raw_cfg.get("signal_policy"), dict) else {}
+        adapt = load_threshold_adaptation_config(raw_config=raw_cfg) if raw_cfg else self.adaptation
+        self.adaptation = adapt
+        self.threshold_advisor.adaptation = adapt
 
         base_prob = float(
-            current_min_prob
-            if current_min_prob is not None
-            else policy.get("min_calibrated_probability", 0.60)
+            current_min_prob if current_min_prob is not None else policy.get("min_calibrated_probability", 0.60)
         )
         base_hl = int(
-            current_min_headlines
-            if current_min_headlines is not None
-            else policy.get("min_matched_headlines", 3)
+            current_min_headlines if current_min_headlines is not None else policy.get("min_matched_headlines", 3)
         )
         min_buy_delta = float(policy.get("min_buy_delta_pct", 0.50))
         max_sell_delta = float(policy.get("max_sell_delta_pct", -0.50))
 
-        overconf_rows = self.detect_overconfidence_mismatches(observations, current_min_prob=base_prob)
-        if not overconf_rows:
+        recent_rows = select_recent_mismatches(
+            observations,
+            max_recent=max_recent_observations if max_recent_observations is not None else adapt.max_recent_observations,
+            recent_days=recent_window_days if recent_window_days is not None else adapt.recent_window_days,
+        )
+        inferred_actionable = recent_actionable_signals
+        if inferred_actionable is None and len(recent_rows) >= 3:
+            inferred_actionable = sum(
+                1 for r in recent_rows if str(r.get("action_signal") or "HOLD").upper() in {"BUY", "SELL"}
+            )
+
+        overconf_rows = self.detect_overconfidence_mismatches(recent_rows, current_min_prob=base_prob)
+        can_relax = inferred_actionable == 0 and base_prob > adapt.min_prob_corridor_low
+        if not overconf_rows and not can_relax:
             return None
 
         if self.enable_llm_tuning:
             advice = self.threshold_advisor.recommend_min_probability(
                 current_min_prob=base_prob,
                 overconf_rows=overconf_rows,
-                total_observations=len(observations),
+                total_observations=len(recent_rows),
+                recent_actionable_signals=inferred_actionable,
             )
         else:
-            advice = self.threshold_advisor._deterministic_fallback(
+            advice = self.threshold_advisor._deterministic_adjustment(
                 current_min_prob=base_prob,
                 overconf_rows=overconf_rows,
-                total_observations=len(observations),
+                total_observations=len(recent_rows),
+                recent_actionable_signals=inferred_actionable,
             )
 
-        raised_min_prob = round(_clamp(advice.min_calibrated_probability, 0.55, 0.85), 4)
+        adapted_min_prob = clamp_min_prob_corridor(
+            advice.min_calibrated_probability,
+            adapt.min_prob_corridor_low,
+            adapt.min_prob_corridor_high,
+        )
+        low_hl_floor = adapt.min_headlines_on_low_coverage_miss
+        has_low_hl_miss = any(int(r.get("matched_headlines_count") or 0) < low_hl_floor for r in overconf_rows)
+        effective_min_hl = max(base_hl, low_hl_floor) if has_low_hl_miss else base_hl
+
+        if (
+            abs(adapted_min_prob - base_prob) < 1e-4
+            and adapt.min_prob_corridor_low <= base_prob <= adapt.min_prob_corridor_high
+            and effective_min_hl == base_hl
+        ):
+            return None
+
         skill_code = self.render_system1_skill_code(
-            min_calibrated_probability=raised_min_prob,
-            min_matched_headlines=base_hl,
+            min_calibrated_probability=adapted_min_prob,
+            min_matched_headlines=effective_min_hl,
             sentiment_shift_threshold=current_shift_threshold,
             block_fallback_signals=block_fallback_signals,
+            corridor_low=adapt.min_prob_corridor_low,
+            corridor_high=adapt.min_prob_corridor_high,
         )
 
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -258,10 +341,10 @@ class System2RuleSynthesizer:
             synthesized_at=now_iso,
             source_period_start=today_iso,
             source_period_end=today_iso,
-            min_calibrated_probability=raised_min_prob,
+            min_calibrated_probability=adapted_min_prob,
             min_buy_delta_pct=round(min_buy_delta, 4),
             max_sell_delta_pct=round(max_sell_delta, 4),
-            min_matched_headlines=base_hl,
+            min_matched_headlines=effective_min_hl,
             sentiment_shift_threshold=round(float(current_shift_threshold), 4),
             block_fallback_signals=bool(block_fallback_signals),
             tuned_by_llm=advice.used_llm,
@@ -278,26 +361,20 @@ class System2RuleSynthesizer:
         rule_version: str = "1.1.0",
         write_artifact: bool = True,
     ) -> RuleSynthesisResult:
-        """
-        EN: Builds a System1RuleSpec (including executable System 1 skill source code) and merged config
-            dictionary from a MonthlyRetrospectiveReport.
-        DE: Erstellt aus einem MonthlyRetrospectiveReport eine System1RuleSpec (samt ausführbarem Skill-Code)
-            und ein aktualisiertes Config-Dict.
-        """
         cfg = copy.deepcopy(self.base_config.raw) if isinstance(self.base_config.raw, dict) else {}
+        adapt = load_threshold_adaptation_config(raw_config=cfg)
+        low, high = adapt.min_prob_corridor_low, adapt.min_prob_corridor_high
+
         forecasting = cfg.setdefault("forecasting", {})
         calibration = cfg.setdefault("calibration", {})
         signal_policy = cfg.setdefault("signal_policy", {})
         retro_cfg = cfg.setdefault("retrospective", {})
 
-        min_prob = float(signal_policy.get("min_calibrated_probability", 0.60))
+        min_prob = float(signal_policy.get("min_calibrated_probability", low))
         min_buy_delta = float(signal_policy.get("min_buy_delta_pct", 0.50))
         max_sell_delta = float(signal_policy.get("max_sell_delta_pct", -0.50))
         min_headlines = int(
-            signal_policy.get(
-                "min_matched_headlines",
-                forecasting.get("min_matched_headlines_for_directional", 3),
-            )
+            signal_policy.get("min_matched_headlines", forecasting.get("min_matched_headlines_for_directional", 3))
         )
         up_shrink = float(calibration.get("up_direction_shrinkage_factor", 1.0))
         down_shrink = float(calibration.get("down_direction_shrinkage_factor", 1.0))
@@ -312,28 +389,22 @@ class System2RuleSynthesizer:
         max_brier_lift = float(retro_cfg.get("max_brier_degradation_lift", 0.01))
 
         if report.verified_decisions < min_verified:
+            min_prob = clamp_min_prob_corridor(min_prob, low, high)
             rationale.append(
-                f"EN: Verified decisions ({report.verified_decisions}) < {min_verified}; keeping baseline thresholds. "
-                f"DE: Verifizierte Entscheidungen ({report.verified_decisions}) < {min_verified}; Basiswerte bleiben."
+                f"EN: Verified decisions ({report.verified_decisions}) < {min_verified}; keeping baseline thresholds."
             )
         else:
             if report.overall_direction_accuracy is not None:
                 if report.overall_direction_accuracy < 0.52:
-                    min_prob = _clamp(min_prob + 0.05, 0.50, 0.85)
+                    min_prob = clamp_min_prob_corridor(min_prob + adapt.tighten_step * 2.0, low, high)
                     min_buy_delta = _clamp(min_buy_delta + 0.25, 0.10, 5.0)
                     max_sell_delta = _clamp(max_sell_delta - 0.25, -5.0, -0.10)
-                    rationale.append(
-                        f"EN: Direction accuracy ({report.overall_direction_accuracy:.2%}) < 52%; tightened min_prob={min_prob:.2f}. "
-                        f"DE: Trefferquote ({report.overall_direction_accuracy:.2%}) < 52 %; min_prob={min_prob:.2f} verschärft."
-                    )
+                    rationale.append(f"EN: Direction accuracy < 52%; tightened min_prob={min_prob:.2f}.")
                 elif report.overall_direction_accuracy >= target_acc + 0.08 and (
                     report.overall_mean_brier_score is None or report.overall_mean_brier_score <= 0.22
                 ):
-                    min_prob = _clamp(min_prob - 0.02, 0.52, 0.85)
-                    rationale.append(
-                        f"EN: Strong accuracy ({report.overall_direction_accuracy:.2%}); slightly lowered min_prob={min_prob:.2f}. "
-                        f"DE: Starke Trefferquote ({report.overall_direction_accuracy:.2%}); min_prob auf {min_prob:.2f} gesenkt."
-                    )
+                    min_prob = clamp_min_prob_corridor(min_prob - adapt.relax_step, low, high)
+                    rationale.append(f"EN: Strong accuracy; relaxed min_prob={min_prob:.2f}.")
 
             up_slice = next((s for s in report.by_direction if s.slice_key == "UP"), None)
             down_slice = next((s for s in report.by_direction if s.slice_key == "DOWN"), None)
@@ -346,7 +417,7 @@ class System2RuleSynthesizer:
             ):
                 up_shrink = _clamp(up_shrink - 0.10, 0.50, 1.0)
                 min_buy_delta = _clamp(min_buy_delta + 0.15, 0.10, 5.0)
-                rationale.append("EN: DOWN accuracy exceeds UP; applied UP shrinkage and raised min_buy_delta_pct.")
+                rationale.append("EN: DOWN accuracy exceeds UP; applied UP shrinkage.")
 
             buy_slice = next((s for s in report.by_action_signal if s.slice_key == "BUY"), None)
             if buy_slice and buy_slice.mean_signal_return_pct is not None and buy_slice.mean_signal_return_pct < 0.0:
@@ -361,22 +432,20 @@ class System2RuleSynthesizer:
             if report.calibration_brier_lift is not None and report.calibration_brier_lift > max_brier_lift:
                 cal_lr = _clamp(cal_lr * 0.80, 0.05, 0.80)
                 cal_min_samples = min(20, cal_min_samples + 2)
-                min_prob = _clamp(min_prob + 0.02, 0.50, 0.85)
+                min_prob = clamp_min_prob_corridor(min_prob + adapt.tighten_step, low, high)
                 rationale.append(f"EN: Calibration Brier degraded; damped learning_rate={cal_lr:.3f}, min_prob={min_prob:.2f}.")
-
-            if report.top_root_causes.get("STALE_DATA", 0) > 0:
-                min_headlines = max(min_headlines, 3)
-                hold_low_hl = True
-                rationale.append("EN: STALE_DATA observed; keeping headline gating and conservative HOLD enabled.")
 
         if not rationale:
             rationale.append("EN: No adverse drift detected; preserving current System 1 parameters.")
 
+        min_prob = clamp_min_prob_corridor(min_prob, low, high)
         skill_code = self.render_system1_skill_code(
             min_calibrated_probability=min_prob,
             min_matched_headlines=min_headlines,
             sentiment_shift_threshold=0.25,
             block_fallback_signals=False,
+            corridor_low=low,
+            corridor_high=high,
         )
 
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -386,7 +455,7 @@ class System2RuleSynthesizer:
             synthesized_at=now_iso,
             source_period_start=report.period_start,
             source_period_end=report.period_end,
-            min_calibrated_probability=round(min_prob, 4),
+            min_calibrated_probability=min_prob,
             min_buy_delta_pct=round(min_buy_delta, 4),
             max_sell_delta_pct=round(max_sell_delta, 4),
             min_matched_headlines=min_headlines,
