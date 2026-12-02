@@ -1,5 +1,5 @@
 # File: src/wirtschaft_analyzer/backtest_engine.py
-# Version: 0.3.6 | Release Date: 2026-12-02
+# Version: 0.3.7 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
 # EN: Look-ahead-free Bitemporal Replay backtesting engine with Train/Test split, skill evolution, and economics.
@@ -87,7 +87,7 @@ class BitemporalBacktestEngine:
                 continue
             t_up = str(item["ticker"]).upper()
             tickers.append(t_up)
-            queries[t_up] = str(item.get("name") or t_up)
+            queries[t_up] = str(item.get("canonical_name") or item.get("name") or t_up)
         default_horizon = int(raw.get("default_horizon_seconds") or 86400)
         return tickers, queries, default_horizon
 
@@ -401,7 +401,7 @@ class BitemporalBacktestEngine:
                 self.progress.complete_stage("метрики готовы")
 
             return {
-                "version": "0.3.6",
+                "version": "0.3.7",
                 "generated_at": datetime.now(timezone.utc).isoformat(),
                 "mode": "offline_symbolic" if self.config.offline_symbolic else f"hybrid_llm ({cur_model})",
                 "depth": {

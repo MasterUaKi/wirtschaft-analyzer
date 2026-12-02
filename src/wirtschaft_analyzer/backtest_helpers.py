@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/backtest_helpers.py
-# Version: 0.3.6 | Release Date: 2026-12-02
+# Version: 0.3.7 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Helper utilities for BitemporalBacktestEngine (dynamic graph node upsert, semver lookup, slice metrics).
-# DE: Hilfsfunktionen für BitemporalBacktestEngine (dynamisches Graph-Node-Upsert, Semver-Suche, Slice-Metriken).
+# EN: Helper utilities for BitemporalBacktestEngine (EntityNode upsert, semver lookup, slice metrics).
+# DE: Hilfsfunktionen für BitemporalBacktestEngine (EntityNode-Upsert, Semver-Suche, Slice-Metriken).
 
 from __future__ import annotations
 
@@ -88,7 +88,7 @@ def _discover_graph_node_class(graph: TemporalEventGraph) -> Optional[Type[Any]]
             mod = importlib.import_module(mod_name)
         except Exception:
             continue
-        for attr_name in ("TemporalNode", "GraphNode", "EntityNode", "EventNode", "Node"):
+        for attr_name in ("EntityNode", "TemporalNode", "GraphNode", "EventNode", "Node"):
             candidate = getattr(mod, attr_name, None)
             if isinstance(candidate, type):
                 return candidate
@@ -106,19 +106,33 @@ def upsert_graph_event_node(
     attributes: Dict[str, Any],
 ) -> None:
     """
-    EN: Inserts or updates an event node in TemporalEventGraph without hardcoding internal node class names.
-    DE: Fügt einen Ereignisknoten in TemporalEventGraph ein oder aktualisiert ihn unabhängig vom internen Klassennamen.
+    EN: Inserts or updates an EntityNode in TemporalEventGraph with primary_title, first_seen, and last_seen.
+    DE: Fügt einen EntityNode in TemporalEventGraph mit primary_title, first_seen und last_seen ein.
     """
+    first_seen_dt = valid_time
+    if hasattr(graph, "get_node"):
+        try:
+            existing = graph.get_node(canonical_id)
+            if existing is not None and getattr(existing, "first_seen", None) is not None:
+                prev_first = existing.first_seen
+                if isinstance(prev_first, datetime) and prev_first < valid_time:
+                    first_seen_dt = prev_first
+        except Exception:
+            pass
+
     candidate_values: Dict[str, Any] = {
         "node_id": node_id,
         "id": node_id,
         "canonical_id": canonical_id,
+        "primary_title": canonical_name,
         "canonical_name": canonical_name,
         "name": canonical_name,
         "label": canonical_name,
-        "node_type": node_type,
         "entity_type": node_type,
+        "node_type": node_type,
         "type": node_type,
+        "first_seen": first_seen_dt,
+        "last_seen": valid_time,
         "valid_time": valid_time,
         "valid_from": valid_time,
         "observed_at": valid_time,

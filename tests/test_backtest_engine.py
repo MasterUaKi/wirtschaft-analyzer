@@ -1,9 +1,9 @@
 # File: tests/test_backtest_engine.py
-# Version: 0.3.6 | Release Date: 2026-12-02
+# Version: 0.3.7 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Offline pytest suite verifying BitemporalBacktestEngine Train/Test split, no look-ahead bias, and CLI reports.
-# DE: Offline-Pytest-Suite für BitemporalBacktestEngine Train/Test-Split, Look-Ahead-Sperre und CLI-Berichte.
+# EN: Offline pytest suite verifying BitemporalBacktestEngine Train/Test split, EntityNode upsert, and CLI reports.
+# DE: Offline-Pytest-Suite für BitemporalBacktestEngine Train/Test-Split, EntityNode-Upsert und CLI-Berichte.
 
 from __future__ import annotations
 
@@ -30,7 +30,6 @@ def _seed_historical_caches(cache_dir: Path) -> None:
     for idx in range(10):
         dt = base_day + timedelta(days=idx)
         day_str = dt.date().isoformat()
-        # Alternating rallies and pullbacks to generate verifiable signals & mismatches
         delta = 2.4 if idx % 2 == 0 else -1.9
         next_price = round(price * (1.0 + delta / 100.0), 4)
         bars.append(
@@ -88,7 +87,7 @@ async def test_bitemporal_backtest_engine_train_test_split_and_economics(tmp_pat
         json.dumps(
             {
                 "default_horizon_seconds": 86400,
-                "instruments": [{"ticker": "SAP.DE", "name": "SAP SE"}],
+                "instruments": [{"ticker": "SAP.DE", "canonical_name": "SAP SE"}],
             }
         ),
         encoding="utf-8",
@@ -133,7 +132,7 @@ async def test_run_backtest_cli_writes_json_and_markdown_reports(tmp_path: Path)
         json.dumps(
             {
                 "default_horizon_seconds": 86400,
-                "instruments": [{"ticker": "SAP.DE", "name": "SAP SE"}],
+                "instruments": [{"ticker": "SAP.DE", "canonical_name": "SAP SE"}],
             }
         ),
         encoding="utf-8",
