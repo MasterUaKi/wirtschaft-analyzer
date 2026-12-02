@@ -1,9 +1,9 @@
 # File: scripts/run_daily.py
 # Version: 0.3.6 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
-# Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Daily runner with auto-incrementing System 1 skill versions, tightened signal thresholds, capital & token reports.
-# DE: Täglicher Runner mit automatischer System-1-Skill-Versionierung, geschärften Schwellenwerten & Kapital-/Token-Bericht.
+# Repository: [https://github.com/MasterUaKi/wirtschaft-analyzer](https://github.com/MasterUaKi/wirtschaft-analyzer)
+# EN: Daily runner using upgraded DeepSeek model (deepseek-v4-pro) & LLM-delegated min_prob threshold tuning.
+# DE: Täglicher Runner mit DeepSeek-v4-pro-Modell und LLM-delegierter Anpassung der min_prob-Schwelle.
 
 from __future__ import annotations
 
@@ -49,13 +49,30 @@ def _parse_semver_tuple(raw: str) -> Optional[Tuple[int, int, int]]:
         return None
 
 
+def _apply_semantic_model_override(pipe: MarketForecastPipeline, model_name: str) -> None:
+    """
+    EN: Propagates the configured DeepSeek model name (e.g. deepseek-v4-pro) to the semantic predictor
+        and the LLM threshold advisor inside the pipeline.
+    DE: Überträgt den konfigurierten DeepSeek-Modellnamen (z. B. deepseek-v4-pro) an den Semantic Predictor
+        und den LLM-Threshold-Advisor in der Pipeline.
+    """
+    if not model_name:
+        return
+    for target in [pipe] + list(vars(pipe).values()):
+        if target is None:
+            continue
+        pred = getattr(target, "semantic_predictor", None) if target is not pipe else getattr(pipe, "semantic_predictor", None)
+        if pred is not None:
+            for attr in ("model", "model_name"):
+                if hasattr(pred, attr):
+                    setattr(pred, attr, model_name)
+        synth = getattr(target, "rule_synthesizer", None)
+        advisor = getattr(synth, "threshold_advisor", None) if synth is not None else None
+        if advisor is not None and hasattr(advisor, "model_name"):
+            advisor.model_name = model_name
+
+
 def _resolve_next_skill_version(pipe: MarketForecastPipeline, requested_version: str) -> str:
-    """
-    EN: Auto-increments the minor version above the highest registered System 1 skill
-        (e.g. 1.1.0 -> 1.2.0 -> 1.3.0) unless an explicit version is passed via CLI.
-    DE: Erhöht die Minor-Version automatisch über den höchsten registrierten System-1-Skill
-        (z. B. 1.1.0 -> 1.2.0 -> 1.3.0), sofern keine explizite Version per CLI übergeben wurde.
-    """
     explicit = requested_version.strip()
     if explicit:
         return explicit
@@ -111,6 +128,7 @@ def _render_markdown_summary(payload: Dict[str, Any]) -> str:
         f"# Daily Strategy, Capital & Token Economics Report ({payload['as_of_date']})",
         "",
         f"- **Data dir:** `{payload['data_dir']}`",
+        f"- **Active LLM model:** `{payload.get('active_llm_model', 'deepseek-v4-pro')}`",
         f"- **Quotes / News ingested:** `{col.get('quotes_ingested', 0)}` / `{col.get('news_ingested', 0)}`",
         f"- **Reconciled / Mismatches:** `{rec.get('reconciled_count', 0)}` / `{rec.get('mismatch_count', 0)}`",
         f"- **Skill evolution target / activated:** `{rec.get('target_skill_version')}` -> `{rec.get('evolved_version')}` (`{rec.get('evolution_activated')}`)",
@@ -201,15 +219,16 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
         enable_semantic_predictor=not args.no_semantic,
         strategy_config_path=args.strategy_config,
     )
+    _apply_semantic_model_override(pipe, cur_model)
 
     try:
         collection_stats = await pipe.collect_live_cycle()
         target_skill_version = _resolve_next_skill_version(pipe, args.next_skill_version)
-        reconcile_res = pipe.reconcile_and_evolve(
-            reference_time=ref_dt,
-            next_skill_version=target_skill_version,
-        )
         with DeepSeekUsageInterceptor() as usage_hook:
+            reconcile_res = pipe.reconcile_and_evolve(
+                reference_time=ref_dt,
+                next_skill_version=target_skill_version,
+            )
             hyps = await pipe.generate_hypotheses(
                 horizon_seconds=args.horizon_seconds,
                 reference_time=ref_dt,
@@ -267,6 +286,7 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "as_of_date": as_of.isoformat(),
         "data_dir": str(data_dir),
+        "active_llm_model": cur_model,
         "collection": collection_stats,
         "reconciliation": {
             "reconciled_count": reconcile_res.get("reconciled_count", 0),
@@ -293,7 +313,7 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Run daily 10-stock market pipeline, skill evolution, 17 EUR/day capital & token economics report."
+        description="Run daily 10-stock market pipeline, LLM-guided skill evolution, 17 EUR/day capital & token report."
     )
     parser.add_argument("--watchlist", default="config/watchlist.json", help="Path to watchlist JSON.")
     parser.add_argument("--strategy-config", default="config/strategy_and_retrospective.json", help="Strategy JSON.")

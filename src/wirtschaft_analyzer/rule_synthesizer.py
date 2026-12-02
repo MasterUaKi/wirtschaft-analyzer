@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/rule_synthesizer.py
 # Version: 0.3.6 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
-# Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: System 2 rule and System 1 skill code synthesizer adapting thresholds and min_prob on overconfidence mismatches.
-# DE: System-2-Regel- und System-1-Skill-Synthesizer mit Anpassung von min_prob bei Überkonfidenz-Abweichungen.
+# Repository: [https://github.com/MasterUaKi/wirtschaft-analyzer](https://github.com/MasterUaKi/wirtschaft-analyzer)
+# EN: System 2 rule and System 1 skill code synthesizer delegating min_prob tuning to LLMThresholdAdvisor.
+# DE: System-2-Regel- und System-1-Skill-Synthesizer mit Delegation der min_prob-Anpassung an LLMThresholdAdvisor.
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 from pydantic import BaseModel, Field
 
+from wirtschaft_analyzer.llm_threshold_advisor import LLMThresholdAdvisor
 from wirtschaft_analyzer.retrospective import MonthlyRetrospectiveReport
 from wirtschaft_analyzer.strategy_signals import StrategyConfig, load_strategy_config
 
@@ -42,6 +43,8 @@ class System1RuleSpec(BaseModel):
     calibration_min_samples: int = 3
     calibration_learning_rate: float = 0.35
     hold_on_low_headline_count: bool = True
+    tuned_by_llm: bool = False
+    advisor_model: Optional[str] = None
     skill_source_code: str = ""
     rationale: List[str] = Field(default_factory=list)
 
@@ -77,20 +80,27 @@ def extract_min_prob_from_skill_code(source_code: str) -> Optional[float]:
 class System2RuleSynthesizer:
     """
     EN: Synthesizes updated System 1 parameters and executable `run_system1(ctx)` skill code
-        from monthly retrospective reports and overconfidence mismatch observations.
+        from monthly retrospective reports and LLM-guided overconfidence mismatch analysis.
     DE: Synthetisiert aktualisierte System-1-Parameter und ausführbaren `run_system1(ctx)`-Skill-Code
-        aus Monatsretrospektiven und Überkonfidenz-Abweichungen.
+        aus Monatsretrospektiven und LLM-gestützter Überkonfidenz-Analyse.
     """
 
     def __init__(
         self,
         base_config: Optional[StrategyConfig] = None,
         artifacts_dir: Optional[Path | str] = None,
+        threshold_advisor: Optional[LLMThresholdAdvisor] = None,
     ) -> None:
         self.base_config = base_config or load_strategy_config()
         self.artifacts_dir = Path(artifacts_dir) if artifacts_dir is not None else None
         if self.artifacts_dir is not None:
             self.artifacts_dir.mkdir(parents=True, exist_ok=True)
+
+        raw = self.base_config.raw if isinstance(self.base_config.raw, dict) else {}
+        fc_cfg = raw.get("forecasting") if isinstance(raw.get("forecasting"), dict) else {}
+        model_name = str(fc_cfg.get("semantic_model") or "deepseek-v4-pro")
+        self.enable_llm_tuning = bool(fc_cfg.get("enable_llm_threshold_tuning", True))
+        self.threshold_advisor = threshold_advisor or LLMThresholdAdvisor(model_name=model_name)
 
     @staticmethod
     def render_system1_skill_code(
@@ -161,6 +171,8 @@ class System2RuleSynthesizer:
                     "predicted_direction": getattr(obs, "predicted_direction", "FLAT"),
                     "actual_direction": getattr(obs, "actual_direction", "FLAT"),
                     "action_signal": getattr(obs, "action_signal", "HOLD"),
+                    "predicted_delta_pct": getattr(obs, "predicted_delta_pct", 0.0),
+                    "actual_delta_pct": getattr(obs, "actual_delta_pct", 0.0),
                     "calibrated_probability": getattr(obs, "calibrated_probability", 0.0),
                     "matched_headlines_count": getattr(obs, "matched_headlines_count", 0),
                     "used_fallback": getattr(obs, "used_fallback", False),
@@ -192,10 +204,10 @@ class System2RuleSynthesizer:
         rule_version: str = "1.2.0",
     ) -> Optional[System1RuleSpec]:
         """
-        EN: Synthesizes an updated System1RuleSpec and executable `run_system1(ctx)` code when
-            overconfident probability mismatches are detected; returns None if no overconfidence is found.
-        DE: Synthetisiert eine aktualisierte System1RuleSpec samt ausführbarem `run_system1(ctx)`-Code bei
-            Überkonfidenz-Abweichungen; gibt None zurück, falls keine Überkonfidenz vorliegt.
+        EN: Delegates `min_calibrated_probability` tuning (e.g. 0.60 -> 0.62-0.65) to LLMThresholdAdvisor
+            and renders executable `run_system1(ctx)` code when overconfident mismatches occur.
+        DE: Delegiert die `min_calibrated_probability`-Anpassung (z. B. 0.60 -> 0.62-0.65) an LLMThresholdAdvisor
+            und erzeugt ausführbaren `run_system1(ctx)`-Code bei Überkonfidenz-Abweichungen.
         """
         raw_cfg = self.base_config.raw if isinstance(self.base_config.raw, dict) else {}
         policy = raw_cfg.get("signal_policy") if isinstance(raw_cfg.get("signal_policy"), dict) else {}
@@ -217,17 +229,20 @@ class System2RuleSynthesizer:
         if not overconf_rows:
             return None
 
-        total_obs = max(1, len(observations))
-        overconf_ratio = len(overconf_rows) / total_obs
-        mean_overconf_prob = sum(float(r.get("calibrated_probability") or 0.0) for r in overconf_rows) / len(overconf_rows)
+        if self.enable_llm_tuning:
+            advice = self.threshold_advisor.recommend_min_probability(
+                current_min_prob=base_prob,
+                overconf_rows=overconf_rows,
+                total_observations=len(observations),
+            )
+        else:
+            advice = self.threshold_advisor._deterministic_fallback(
+                current_min_prob=base_prob,
+                overconf_rows=overconf_rows,
+                total_observations=len(observations),
+            )
 
-        step = 0.02
-        if overconf_ratio >= 0.50 or len(overconf_rows) >= 5:
-            step = 0.03
-        if mean_overconf_prob >= base_prob + 0.05:
-            step = 0.04
-
-        raised_min_prob = round(_clamp(max(base_prob + step, mean_overconf_prob + 0.01), 0.55, 0.85), 4)
+        raised_min_prob = round(_clamp(advice.min_calibrated_probability, 0.55, 0.85), 4)
         skill_code = self.render_system1_skill_code(
             min_calibrated_probability=raised_min_prob,
             min_matched_headlines=base_hl,
@@ -237,17 +252,6 @@ class System2RuleSynthesizer:
 
         now_iso = datetime.now(timezone.utc).isoformat()
         today_iso = now_iso[:10]
-        rationale = [
-            (
-                f"EN: Detected {len(overconf_rows)}/{total_obs} overconfidence mismatches "
-                f"(mean calibrated_probability={mean_overconf_prob:.3f}); raised embedded skill "
-                f"min_prob from {base_prob:.4f} to {raised_min_prob:.4f}. "
-                f"DE: {len(overconf_rows)}/{total_obs} Überkonfidenz-Abweichungen erkannt "
-                f"(mittlere Wahrscheinlichkeit={mean_overconf_prob:.3f}); Skill-Schwelle min_prob "
-                f"von {base_prob:.4f} auf {raised_min_prob:.4f} erhöht."
-            )
-        ]
-
         return System1RuleSpec(
             rule_id=rule_id,
             version=rule_version,
@@ -260,8 +264,10 @@ class System2RuleSynthesizer:
             min_matched_headlines=base_hl,
             sentiment_shift_threshold=round(float(current_shift_threshold), 4),
             block_fallback_signals=bool(block_fallback_signals),
+            tuned_by_llm=advice.used_llm,
+            advisor_model=advice.model_name,
             skill_source_code=skill_code,
-            rationale=rationale,
+            rationale=[advice.rationale],
         )
 
     def synthesize_from_report(
@@ -307,8 +313,8 @@ class System2RuleSynthesizer:
 
         if report.verified_decisions < min_verified:
             rationale.append(
-                f"EN: Verified decisions ({report.verified_decisions}) < {min_verified}; keeping conservative baseline thresholds. "
-                f"DE: Verifizierte Entscheidungen ({report.verified_decisions}) < {min_verified}; Basiswerte bleiben erhalten."
+                f"EN: Verified decisions ({report.verified_decisions}) < {min_verified}; keeping baseline thresholds. "
+                f"DE: Verifizierte Entscheidungen ({report.verified_decisions}) < {min_verified}; Basiswerte bleiben."
             )
         else:
             if report.overall_direction_accuracy is not None:
@@ -317,16 +323,16 @@ class System2RuleSynthesizer:
                     min_buy_delta = _clamp(min_buy_delta + 0.25, 0.10, 5.0)
                     max_sell_delta = _clamp(max_sell_delta - 0.25, -5.0, -0.10)
                     rationale.append(
-                        f"EN: Direction accuracy ({report.overall_direction_accuracy:.2%}) < 52%; tightened min_prob={min_prob:.2f} and delta bands. "
-                        f"DE: Trefferquote ({report.overall_direction_accuracy:.2%}) < 52 %; min_prob={min_prob:.2f} und Delta-Schwellen verschärft."
+                        f"EN: Direction accuracy ({report.overall_direction_accuracy:.2%}) < 52%; tightened min_prob={min_prob:.2f}. "
+                        f"DE: Trefferquote ({report.overall_direction_accuracy:.2%}) < 52 %; min_prob={min_prob:.2f} verschärft."
                     )
                 elif report.overall_direction_accuracy >= target_acc + 0.08 and (
                     report.overall_mean_brier_score is None or report.overall_mean_brier_score <= 0.22
                 ):
                     min_prob = _clamp(min_prob - 0.02, 0.52, 0.85)
                     rationale.append(
-                        f"EN: Strong accuracy ({report.overall_direction_accuracy:.2%}) with controlled Brier; slightly lowered min_prob={min_prob:.2f}. "
-                        f"DE: Starke Trefferquote ({report.overall_direction_accuracy:.2%}) bei gutem Brier; min_prob leicht auf {min_prob:.2f} gesenkt."
+                        f"EN: Strong accuracy ({report.overall_direction_accuracy:.2%}); slightly lowered min_prob={min_prob:.2f}. "
+                        f"DE: Starke Trefferquote ({report.overall_direction_accuracy:.2%}); min_prob auf {min_prob:.2f} gesenkt."
                     )
 
             up_slice = next((s for s in report.by_direction if s.slice_key == "UP"), None)
@@ -340,49 +346,31 @@ class System2RuleSynthesizer:
             ):
                 up_shrink = _clamp(up_shrink - 0.10, 0.50, 1.0)
                 min_buy_delta = _clamp(min_buy_delta + 0.15, 0.10, 5.0)
-                rationale.append(
-                    "EN: DOWN accuracy exceeds UP by more than threshold; applied UP shrinkage and raised min_buy_delta_pct. "
-                    "DE: DOWN-Trefferquote liegt deutlich über UP; UP-Shrinkage erhöht und min_buy_delta_pct angehoben."
-                )
+                rationale.append("EN: DOWN accuracy exceeds UP; applied UP shrinkage and raised min_buy_delta_pct.")
 
             buy_slice = next((s for s in report.by_action_signal if s.slice_key == "BUY"), None)
             if buy_slice and buy_slice.mean_signal_return_pct is not None and buy_slice.mean_signal_return_pct < 0.0:
                 min_buy_delta = _clamp(min_buy_delta + 0.20, 0.10, 5.0)
-                rationale.append(
-                    f"EN: BUY mean return ({buy_slice.mean_signal_return_pct:+.2f}%) negative; raised min_buy_delta_pct={min_buy_delta:.2f}%. "
-                    f"DE: BUY-Durchschnittsrendite ({buy_slice.mean_signal_return_pct:+.2f}%) negativ; min_buy_delta_pct auf {min_buy_delta:.2f}% erhöht."
-                )
+                rationale.append(f"EN: BUY mean return negative; raised min_buy_delta_pct={min_buy_delta:.2f}%.")
 
             sell_slice = next((s for s in report.by_action_signal if s.slice_key == "SELL"), None)
             if sell_slice and sell_slice.mean_signal_return_pct is not None and sell_slice.mean_signal_return_pct < 0.0:
                 max_sell_delta = _clamp(max_sell_delta - 0.20, -5.0, -0.10)
-                rationale.append(
-                    f"EN: SELL mean return ({sell_slice.mean_signal_return_pct:+.2f}%) negative; tightened max_sell_delta_pct={max_sell_delta:.2f}%. "
-                    f"DE: SELL-Durchschnittsrendite ({sell_slice.mean_signal_return_pct:+.2f}%) negativ; max_sell_delta_pct auf {max_sell_delta:.2f}% verschärft."
-                )
+                rationale.append(f"EN: SELL mean return negative; tightened max_sell_delta_pct={max_sell_delta:.2f}%.")
 
             if report.calibration_brier_lift is not None and report.calibration_brier_lift > max_brier_lift:
                 cal_lr = _clamp(cal_lr * 0.80, 0.05, 0.80)
                 cal_min_samples = min(20, cal_min_samples + 2)
                 min_prob = _clamp(min_prob + 0.02, 0.50, 0.85)
-                rationale.append(
-                    f"EN: Calibration Brier lift ({report.calibration_brier_lift:+.4f}) degraded; damped learning_rate={cal_lr:.3f} and raised min_prob={min_prob:.2f}. "
-                    f"DE: Kalibrierungs-Brier verschlechtert ({report.calibration_brier_lift:+.4f}); learning_rate auf {cal_lr:.3f} gedämpft und min_prob={min_prob:.2f} erhöht."
-                )
+                rationale.append(f"EN: Calibration Brier degraded; damped learning_rate={cal_lr:.3f}, min_prob={min_prob:.2f}.")
 
             if report.top_root_causes.get("STALE_DATA", 0) > 0:
                 min_headlines = max(min_headlines, 3)
                 hold_low_hl = True
-                rationale.append(
-                    "EN: STALE_DATA observed in errors; keeping headline gating and conservative signal hold enabled. "
-                    "DE: STALE_DATA bei Fehlern erkannt; Headline-Filter und konservative HOLD-Regel beibehalten."
-                )
+                rationale.append("EN: STALE_DATA observed; keeping headline gating and conservative HOLD enabled.")
 
         if not rationale:
-            rationale.append(
-                "EN: No adverse drift detected; preserving current System 1 parameters. "
-                "DE: Keine ungünstige Drift erkannt; aktuelle System-1-Parameter beibehalten."
-            )
+            rationale.append("EN: No adverse drift detected; preserving current System 1 parameters.")
 
         skill_code = self.render_system1_skill_code(
             min_calibrated_probability=min_prob,
@@ -428,23 +416,12 @@ class System2RuleSynthesizer:
             stamp = datetime.now(timezone.utc).strftime("%Y_%m_%d")
             out_file = self.artifacts_dir / f"sys1_rule_{rule_id}_v{rule_version}_{stamp}.json"
             out_file.write_text(
-                json.dumps(
-                    {
-                        "rule_spec": spec.model_dump(),
-                        "updated_config": cfg,
-                    },
-                    indent=2,
-                    ensure_ascii=False,
-                ),
+                json.dumps({"rule_spec": spec.model_dump(), "updated_config": cfg}, indent=2, ensure_ascii=False),
                 encoding="utf-8",
             )
             artifact_path = str(out_file)
 
-        return RuleSynthesisResult(
-            rule_spec=spec,
-            updated_config=cfg,
-            artifact_path=artifact_path,
-        )
+        return RuleSynthesisResult(rule_spec=spec, updated_config=cfg, artifact_path=artifact_path)
 
 
 RuleSynthesizer = System2RuleSynthesizer
