@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/reconciliation_engine.py
-# Version: 0.3.6 | Release Date: 2026-12-01
+# Version: 0.3.6 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: System 1 skill execution, rollback, decision journaling, and inter-run reconciliation with SkillEvolutionEngine.
-# DE: System-1-Skill-Ausführung, Rollback, Entscheidungsjournal und Abgleich mit SkillEvolutionEngine.
+# EN: System 1 skill execution, rollback, decision journaling, and inter-run reconciliation with overconfidence adaptation.
+# DE: System-1-Skill-Ausführung, Rollback, Entscheidungsjournal und Abgleich mit Überkonfidenz-Anpassung.
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from pycognition.temporal.graph import TemporalEventGraph
 from pycognition.verification import CalibrationReport
 
 from wirtschaft_analyzer.journal import DecisionJournalStore, _parse_dt
+from wirtschaft_analyzer.rule_synthesizer import RuleSynthesizer, extract_min_prob_from_skill_code
 from wirtschaft_analyzer.strategy_signals import ActionSignal, SignalEvaluation, StrategySignalEngine
 
 
@@ -36,6 +37,7 @@ class SkillReconciliationManager:
         skill_registry: VersionedSkillRegistry,
         skill_evolution: SkillEvolutionEngine,
         signal_engine: StrategySignalEngine,
+        rule_synthesizer: Optional[RuleSynthesizer] = None,
         default_skill_id: str = "sys1_market_signal_skill",
         canonical_to_ticker: Optional[Dict[str, str]] = None,
         latest_price_by_ticker: Optional[Dict[str, float]] = None,
@@ -47,6 +49,7 @@ class SkillReconciliationManager:
         self.skill_registry = skill_registry
         self.skill_evolution = skill_evolution
         self.signal_engine = signal_engine
+        self.rule_synthesizer = rule_synthesizer or RuleSynthesizer(base_config=signal_engine.config)
         self.default_skill_id = default_skill_id
 
         self.canonical_to_ticker = canonical_to_ticker if canonical_to_ticker is not None else {}
@@ -270,6 +273,76 @@ class SkillReconciliationManager:
             decided_at=decided_at,
         )
 
+    def _evolve_with_overconfidence_guard(
+        self,
+        *,
+        mismatches: List[MismatchObservation],
+        next_skill_version: str,
+        sid: str,
+        activate_if_improved: bool,
+        rollback_on_regression: bool,
+        retrospective_ref: str,
+    ) -> EvolutionSynthesisOutcome:
+        raw_cfg = self.signal_engine.config.raw if isinstance(self.signal_engine.config.raw, dict) else {}
+        policy = raw_cfg.get("signal_policy") if isinstance(raw_cfg.get("signal_policy"), dict) else {}
+        cfg_min_prob = float(policy.get("min_calibrated_probability", 0.60))
+        cfg_min_hl = int(policy.get("min_matched_headlines", 3))
+
+        active_rec = self.skill_registry.get_active(sid)
+        active_code = (
+            (getattr(active_rec, "source_code", None) or getattr(active_rec, "code", "") or "")
+            if active_rec is not None
+            else ""
+        )
+        embedded_prob = extract_min_prob_from_skill_code(active_code)
+        effective_min_prob = max(cfg_min_prob, embedded_prob) if embedded_prob is not None else cfg_min_prob
+
+        rule_spec = self.rule_synthesizer.synthesize_skill_from_mismatches(
+            mismatches,
+            current_min_prob=effective_min_prob,
+            current_min_headlines=cfg_min_hl,
+            rule_id=sid,
+            rule_version=next_skill_version,
+        )
+        if rule_spec is None:
+            return self.skill_evolution.evolve_skill(
+                observations=mismatches,
+                version=next_skill_version,
+                skill_id=sid,
+                activate_if_improved=activate_if_improved,
+                rollback_on_regression=rollback_on_regression,
+                retrospective_ref=retrospective_ref,
+            )
+
+        base_outcome = self.skill_evolution.evolve_skill(
+            observations=mismatches,
+            version=f"{next_skill_version}-base",
+            skill_id=sid,
+            activate_if_improved=False,
+            rollback_on_regression=False,
+            retrospective_ref=retrospective_ref,
+        )
+        notes_text = " ".join(rule_spec.rationale)
+        self.register_system1_skill(
+            version=next_skill_version,
+            source_code=rule_spec.skill_source_code,
+            skill_id=sid,
+            activate_immediately=activate_if_improved,
+            retrospective_ref=retrospective_ref,
+            notes=notes_text,
+        )
+        updates: Dict[str, Any] = {}
+        fields = getattr(EvolutionSynthesisOutcome, "model_fields", {})
+        if "version" in fields:
+            updates["version"] = next_skill_version
+        if "activated" in fields:
+            updates["activated"] = bool(activate_if_improved)
+        if "source_code" in fields:
+            updates["source_code"] = rule_spec.skill_source_code
+        if "rationale" in fields and isinstance(getattr(base_outcome, "rationale", None), list):
+            updates["rationale"] = list(getattr(base_outcome, "rationale")) + list(rule_spec.rationale)
+        return base_outcome.model_copy(update=updates)
+
     def reconcile_and_evolve(
         self,
         *,
@@ -372,10 +445,10 @@ class SkillReconciliationManager:
 
         evolution_outcome: Optional[EvolutionSynthesisOutcome] = None
         if evolve_on_mismatch and mismatches:
-            evolution_outcome = self.skill_evolution.evolve_skill(
-                observations=mismatches,
-                version=next_skill_version,
-                skill_id=skill_id or self.default_skill_id,
+            evolution_outcome = self._evolve_with_overconfidence_guard(
+                mismatches=mismatches,
+                next_skill_version=next_skill_version,
+                sid=skill_id or self.default_skill_id,
                 activate_if_improved=activate_if_improved,
                 rollback_on_regression=rollback_on_regression,
                 retrospective_ref=f"reconcile_{now.strftime('%Y_%m_%d')}",

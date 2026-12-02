@@ -1,18 +1,19 @@
 # File: src/wirtschaft_analyzer/rule_synthesizer.py
-# Version: 0.3.2 | Release Date: 2026-12-01
+# Version: 0.3.6 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: System 2 rule and parameter synthesizer deriving System 1 specifications from MonthlyRetrospectiveReport.
-# DE: System-2-Regel- und Parametersynthesizer zur Ableitung von System-1-Spezifikationen aus MonthlyRetrospectiveReport.
+# EN: System 2 rule and System 1 skill code synthesizer adapting thresholds and min_prob on overconfidence mismatches.
+# DE: System-2-Regel- und System-1-Skill-Synthesizer mit Anpassung von min_prob bei Überkonfidenz-Abweichungen.
 
 from __future__ import annotations
 
 import copy
 import json
 import math
+import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 from pydantic import BaseModel, Field
 
 from wirtschaft_analyzer.retrospective import MonthlyRetrospectiveReport
@@ -34,11 +35,14 @@ class System1RuleSpec(BaseModel):
     min_buy_delta_pct: float = 0.50
     max_sell_delta_pct: float = -0.50
     min_matched_headlines: int = 3
+    sentiment_shift_threshold: float = 0.25
+    block_fallback_signals: bool = False
     up_direction_shrinkage_factor: float = 1.0
     down_direction_shrinkage_factor: float = 1.0
     calibration_min_samples: int = 3
     calibration_learning_rate: float = 0.35
     hold_on_low_headline_count: bool = True
+    skill_source_code: str = ""
     rationale: List[str] = Field(default_factory=list)
 
 
@@ -54,10 +58,28 @@ def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
+def extract_min_prob_from_skill_code(source_code: str) -> Optional[float]:
+    """
+    EN: Extracts `min_prob = <float>` from an existing System 1 skill source string if present.
+    DE: Liest `min_prob = <float>` aus dem Quellcode eines bestehenden System-1-Skills aus.
+    """
+    if not source_code:
+        return None
+    match = re.search(r"^\s*min_prob\s*=\s*([0-9]+(?:\.[0-9]+)?)", source_code, flags=re.MULTILINE)
+    if not match:
+        return None
+    try:
+        return float(match.group(1))
+    except ValueError:
+        return None
+
+
 class System2RuleSynthesizer:
     """
-    EN: Synthesizes updated System 1 parameters and rule specifications from monthly retrospective metrics.
-    DE: Synthetisiert aktualisierte System-1-Parameter und Regelspezifikationen aus monatlichen Retrospektivwerten.
+    EN: Synthesizes updated System 1 parameters and executable `run_system1(ctx)` skill code
+        from monthly retrospective reports and overconfidence mismatch observations.
+    DE: Synthetisiert aktualisierte System-1-Parameter und ausführbaren `run_system1(ctx)`-Skill-Code
+        aus Monatsretrospektiven und Überkonfidenz-Abweichungen.
     """
 
     def __init__(
@@ -70,6 +92,178 @@ class System2RuleSynthesizer:
         if self.artifacts_dir is not None:
             self.artifacts_dir.mkdir(parents=True, exist_ok=True)
 
+    @staticmethod
+    def render_system1_skill_code(
+        *,
+        min_calibrated_probability: float,
+        min_matched_headlines: int = 3,
+        sentiment_shift_threshold: float = 0.25,
+        block_fallback_signals: bool = False,
+    ) -> str:
+        """
+        EN: Generates AST-safe executable Python source code for System 1 embedding `min_prob` gating.
+        DE: Erzeugt AST-sicheren Python-Quellcode für System 1 inklusive `min_prob`-Wahrscheinlichkeitsschwelle.
+        """
+        min_prob_val = round(_clamp(float(min_calibrated_probability), 0.50, 0.90), 4)
+        min_hl_val = max(0, int(min_matched_headlines))
+        shift_val = round(_clamp(float(sentiment_shift_threshold), 0.05, 2.0), 4)
+        block_fb_literal = "True" if bool(block_fallback_signals) else "False"
+
+        return "\n".join(
+            [
+                "def run_system1(ctx):",
+                f"    min_prob = {min_prob_val:.4f}",
+                f"    min_hl = {min_hl_val}",
+                f"    shift_thr = {shift_val:.4f}",
+                f"    block_fallback = {block_fb_literal}",
+                "    sig = str(ctx.get('default_signal') or 'HOLD').upper()",
+                "    prob = float(ctx.get('calibrated_probability') or 0.0)",
+                "    if sig in ('BUY', 'SELL') and prob < min_prob:",
+                "        return {'signal': 'HOLD', 'reason': 'system1_skill_overconfidence_prob_guard'}",
+                "    hl = int(ctx.get('matched_headlines_count') or 0)",
+                "    if hl < min_hl:",
+                "        return {'signal': 'HOLD', 'reason': 'system1_skill_low_headlines'}",
+                "    if block_fallback and bool(ctx.get('used_fallback')):",
+                "        return {'signal': 'HOLD', 'reason': 'system1_skill_fallback_blocked'}",
+                "    prev_s = ctx.get('prev_sentiment_score')",
+                "    curr_s = ctx.get('curr_sentiment_score')",
+                "    if prev_s is not None and curr_s is not None:",
+                "        shift = float(curr_s) - float(prev_s)",
+                "        if sig == 'BUY' and shift <= -shift_thr:",
+                "            return {'signal': 'HOLD', 'reason': 'system1_skill_bearish_sentiment_reversal'}",
+                "        if sig == 'SELL' and shift >= shift_thr:",
+                "            return {'signal': 'HOLD', 'reason': 'system1_skill_bullish_sentiment_reversal'}",
+                "    return {'signal': sig, 'reason': 'system1_skill_confirmed'}",
+                "",
+            ]
+        )
+
+    @staticmethod
+    def detect_overconfidence_mismatches(
+        observations: Sequence[Any],
+        *,
+        current_min_prob: float = 0.60,
+    ) -> List[Dict[str, Any]]:
+        """
+        EN: Filters mismatch observations where directional forecasts failed despite high calibrated probability.
+        DE: Filtert Abweichungen heraus, bei denen Richtungsprognosen trotz hoher kalibrierter Wahrscheinlichkeit fehlgingen.
+        """
+        flagged: List[Dict[str, Any]] = []
+        floor_prob = max(0.55, float(current_min_prob) - 0.02)
+        for obs in observations:
+            if hasattr(obs, "model_dump"):
+                row = obs.model_dump()
+            elif isinstance(obs, dict):
+                row = dict(obs)
+            else:
+                row = {
+                    "subject_id": getattr(obs, "subject_id", ""),
+                    "predicted_direction": getattr(obs, "predicted_direction", "FLAT"),
+                    "actual_direction": getattr(obs, "actual_direction", "FLAT"),
+                    "action_signal": getattr(obs, "action_signal", "HOLD"),
+                    "calibrated_probability": getattr(obs, "calibrated_probability", 0.0),
+                    "matched_headlines_count": getattr(obs, "matched_headlines_count", 0),
+                    "used_fallback": getattr(obs, "used_fallback", False),
+                }
+
+            pred_dir = str(row.get("predicted_direction") or "FLAT").upper()
+            act_dir = str(row.get("actual_direction") or "FLAT").upper()
+            action_sig = str(row.get("action_signal") or "HOLD").upper()
+            cal_prob = float(row.get("calibrated_probability") or 0.0)
+
+            if pred_dir not in {"UP", "DOWN"} or pred_dir == act_dir:
+                continue
+
+            is_actionable_overconf = action_sig in {"BUY", "SELL"} and cal_prob >= float(current_min_prob)
+            is_directional_overconf = cal_prob >= floor_prob
+            if is_actionable_overconf or is_directional_overconf:
+                flagged.append(row)
+        return flagged
+
+    def synthesize_skill_from_mismatches(
+        self,
+        observations: Sequence[Any],
+        *,
+        current_min_prob: Optional[float] = None,
+        current_min_headlines: Optional[int] = None,
+        current_shift_threshold: float = 0.25,
+        block_fallback_signals: bool = False,
+        rule_id: str = "sys1_market_signal_skill",
+        rule_version: str = "1.2.0",
+    ) -> Optional[System1RuleSpec]:
+        """
+        EN: Synthesizes an updated System1RuleSpec and executable `run_system1(ctx)` code when
+            overconfident probability mismatches are detected; returns None if no overconfidence is found.
+        DE: Synthetisiert eine aktualisierte System1RuleSpec samt ausführbarem `run_system1(ctx)`-Code bei
+            Überkonfidenz-Abweichungen; gibt None zurück, falls keine Überkonfidenz vorliegt.
+        """
+        raw_cfg = self.base_config.raw if isinstance(self.base_config.raw, dict) else {}
+        policy = raw_cfg.get("signal_policy") if isinstance(raw_cfg.get("signal_policy"), dict) else {}
+
+        base_prob = float(
+            current_min_prob
+            if current_min_prob is not None
+            else policy.get("min_calibrated_probability", 0.60)
+        )
+        base_hl = int(
+            current_min_headlines
+            if current_min_headlines is not None
+            else policy.get("min_matched_headlines", 3)
+        )
+        min_buy_delta = float(policy.get("min_buy_delta_pct", 0.50))
+        max_sell_delta = float(policy.get("max_sell_delta_pct", -0.50))
+
+        overconf_rows = self.detect_overconfidence_mismatches(observations, current_min_prob=base_prob)
+        if not overconf_rows:
+            return None
+
+        total_obs = max(1, len(observations))
+        overconf_ratio = len(overconf_rows) / total_obs
+        mean_overconf_prob = sum(float(r.get("calibrated_probability") or 0.0) for r in overconf_rows) / len(overconf_rows)
+
+        step = 0.02
+        if overconf_ratio >= 0.50 or len(overconf_rows) >= 5:
+            step = 0.03
+        if mean_overconf_prob >= base_prob + 0.05:
+            step = 0.04
+
+        raised_min_prob = round(_clamp(max(base_prob + step, mean_overconf_prob + 0.01), 0.55, 0.85), 4)
+        skill_code = self.render_system1_skill_code(
+            min_calibrated_probability=raised_min_prob,
+            min_matched_headlines=base_hl,
+            sentiment_shift_threshold=current_shift_threshold,
+            block_fallback_signals=block_fallback_signals,
+        )
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        today_iso = now_iso[:10]
+        rationale = [
+            (
+                f"EN: Detected {len(overconf_rows)}/{total_obs} overconfidence mismatches "
+                f"(mean calibrated_probability={mean_overconf_prob:.3f}); raised embedded skill "
+                f"min_prob from {base_prob:.4f} to {raised_min_prob:.4f}. "
+                f"DE: {len(overconf_rows)}/{total_obs} Überkonfidenz-Abweichungen erkannt "
+                f"(mittlere Wahrscheinlichkeit={mean_overconf_prob:.3f}); Skill-Schwelle min_prob "
+                f"von {base_prob:.4f} auf {raised_min_prob:.4f} erhöht."
+            )
+        ]
+
+        return System1RuleSpec(
+            rule_id=rule_id,
+            version=rule_version,
+            synthesized_at=now_iso,
+            source_period_start=today_iso,
+            source_period_end=today_iso,
+            min_calibrated_probability=raised_min_prob,
+            min_buy_delta_pct=round(min_buy_delta, 4),
+            max_sell_delta_pct=round(max_sell_delta, 4),
+            min_matched_headlines=base_hl,
+            sentiment_shift_threshold=round(float(current_shift_threshold), 4),
+            block_fallback_signals=bool(block_fallback_signals),
+            skill_source_code=skill_code,
+            rationale=rationale,
+        )
+
     def synthesize_from_report(
         self,
         report: MonthlyRetrospectiveReport,
@@ -79,8 +273,10 @@ class System2RuleSynthesizer:
         write_artifact: bool = True,
     ) -> RuleSynthesisResult:
         """
-        EN: Builds a System1RuleSpec and merged config dictionary from a MonthlyRetrospectiveReport.
-        DE: Erstellt aus einem MonthlyRetrospectiveReport eine System1RuleSpec und ein aktualisiertes Config-Dict.
+        EN: Builds a System1RuleSpec (including executable System 1 skill source code) and merged config
+            dictionary from a MonthlyRetrospectiveReport.
+        DE: Erstellt aus einem MonthlyRetrospectiveReport eine System1RuleSpec (samt ausführbarem Skill-Code)
+            und ein aktualisiertes Config-Dict.
         """
         cfg = copy.deepcopy(self.base_config.raw) if isinstance(self.base_config.raw, dict) else {}
         forecasting = cfg.setdefault("forecasting", {})
@@ -168,9 +364,10 @@ class System2RuleSynthesizer:
             if report.calibration_brier_lift is not None and report.calibration_brier_lift > max_brier_lift:
                 cal_lr = _clamp(cal_lr * 0.80, 0.05, 0.80)
                 cal_min_samples = min(20, cal_min_samples + 2)
+                min_prob = _clamp(min_prob + 0.02, 0.50, 0.85)
                 rationale.append(
-                    f"EN: Calibration Brier lift ({report.calibration_brier_lift:+.4f}) degraded; damped learning_rate={cal_lr:.3f}. "
-                    f"DE: Kalibrierungs-Brier verschlechtert ({report.calibration_brier_lift:+.4f}); learning_rate auf {cal_lr:.3f} gedämpft."
+                    f"EN: Calibration Brier lift ({report.calibration_brier_lift:+.4f}) degraded; damped learning_rate={cal_lr:.3f} and raised min_prob={min_prob:.2f}. "
+                    f"DE: Kalibrierungs-Brier verschlechtert ({report.calibration_brier_lift:+.4f}); learning_rate auf {cal_lr:.3f} gedämpft und min_prob={min_prob:.2f} erhöht."
                 )
 
             if report.top_root_causes.get("STALE_DATA", 0) > 0:
@@ -186,6 +383,13 @@ class System2RuleSynthesizer:
                 "EN: No adverse drift detected; preserving current System 1 parameters. "
                 "DE: Keine ungünstige Drift erkannt; aktuelle System-1-Parameter beibehalten."
             )
+
+        skill_code = self.render_system1_skill_code(
+            min_calibrated_probability=min_prob,
+            min_matched_headlines=min_headlines,
+            sentiment_shift_threshold=0.25,
+            block_fallback_signals=False,
+        )
 
         now_iso = datetime.now(timezone.utc).isoformat()
         spec = System1RuleSpec(
@@ -203,6 +407,7 @@ class System2RuleSynthesizer:
             calibration_min_samples=cal_min_samples,
             calibration_learning_rate=round(cal_lr, 4),
             hold_on_low_headline_count=hold_low_hl,
+            skill_source_code=skill_code,
             rationale=rationale,
         )
 
@@ -240,3 +445,6 @@ class System2RuleSynthesizer:
             updated_config=cfg,
             artifact_path=artifact_path,
         )
+
+
+RuleSynthesizer = System2RuleSynthesizer
