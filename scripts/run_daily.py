@@ -1,9 +1,9 @@
 # File: scripts/run_daily.py
 # Version: 0.3.6 | Release Date: 2026-12-02
 # Author: Oleh Riabtsev (MasterUaKi)
-# Repository: [https://github.com/MasterUaKi/wirtschaft-analyzer](https://github.com/MasterUaKi/wirtschaft-analyzer)
-# EN: Daily runner using upgraded DeepSeek model (deepseek-v4-pro) & LLM-delegated min_prob threshold tuning.
-# DE: Täglicher Runner mit DeepSeek-v4-pro-Modell und LLM-delegierter Anpassung der min_prob-Schwelle.
+# Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
+# EN: Daily runner with live stage progress, elapsed time & ETA, deepseek-v4-pro & LLM threshold tuning.
+# DE: Täglicher Runner mit Live-Fortschrittsanzeige, ETA, deepseek-v4-pro und LLM-Schwellenwertanpassung.
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from wirtschaft_analyzer.capital_tracker import compute_cumulative_capital_report
 from wirtschaft_analyzer.pipeline import MarketForecastPipeline
+from wirtschaft_analyzer.progress_ui import StageProgressTracker
 from wirtschaft_analyzer.token_tracker import (
     DeepSeekUsageInterceptor,
     ModelPricing,
@@ -50,12 +51,6 @@ def _parse_semver_tuple(raw: str) -> Optional[Tuple[int, int, int]]:
 
 
 def _apply_semantic_model_override(pipe: MarketForecastPipeline, model_name: str) -> None:
-    """
-    EN: Propagates the configured DeepSeek model name (e.g. deepseek-v4-pro) to the semantic predictor
-        and the LLM threshold advisor inside the pipeline.
-    DE: Überträgt den konfigurierten DeepSeek-Modellnamen (z. B. deepseek-v4-pro) an den Semantic Predictor
-        und den LLM-Threshold-Advisor in der Pipeline.
-    """
     if not model_name:
         return
     for target in [pipe] + list(vars(pipe).values()):
@@ -209,6 +204,13 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
     data_dir = Path(args.data_dir)
     journal_path = data_dir / "decision_journal.db"
     token_db_path = data_dir / "token_ledger.db"
+    timings_path = data_dir / "stage_timings.json"
+
+    progress = StageProgressTracker(
+        stage_keys=["collect", "reconcile", "hypotheses", "reports"],
+        timings_path=timings_path,
+        heartbeat_interval=2.5,
+    )
 
     token_tracker = TokenEconomicsTracker(token_db_path)
     token_tracker.backfill_from_journal_if_empty(journal_path, model_name=cur_model)
@@ -222,21 +224,45 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
     _apply_semantic_model_override(pipe, cur_model)
 
     try:
+        progress.start_stage("collect", "Сбор котировок и RSS-новостей (10 акций)")
         collection_stats = await pipe.collect_live_cycle()
+        progress.complete_stage(
+            f"котировок: {collection_stats.get('quotes_ingested', 0)}, новостей: {collection_stats.get('news_ingested', 0)}"
+        )
+
         target_skill_version = _resolve_next_skill_version(pipe, args.next_skill_version)
         with DeepSeekUsageInterceptor() as usage_hook:
+            progress.start_stage(
+                "reconcile",
+                f"Сверка прогнозов и LLM-настройка порога ({cur_model})",
+                status_fn=lambda: f"LLM-запросов: {usage_hook.api_calls}",
+            )
             reconcile_res = pipe.reconcile_and_evolve(
                 reference_time=ref_dt,
                 next_skill_version=target_skill_version,
+            )
+            progress.complete_stage(
+                f"сверено: {reconcile_res.get('reconciled_count', 0)}, расхождений: {reconcile_res.get('mismatch_count', 0)}, навык: v{target_skill_version}"
+            )
+
+            progress.start_stage(
+                "hypotheses",
+                f"Генерация гипотез и сигналов ({cur_model})",
+                status_fn=lambda: f"LLM-запросов: {usage_hook.api_calls}, токенов: {usage_hook.prompt_tokens + usage_hook.completion_tokens}",
             )
             hyps = await pipe.generate_hypotheses(
                 horizon_seconds=args.horizon_seconds,
                 reference_time=ref_dt,
             )
+            progress.complete_stage(
+                f"гипотез: {len(hyps)}, токенов: {usage_hook.prompt_tokens + usage_hook.completion_tokens}"
+            )
         signals_snapshot = dict(pipe.last_signals)
     finally:
+        progress.stop_heartbeat()
         pipe.close()
 
+    progress.start_stage("reports", "Расчёт капитала (17 EUR/день), экономии токенов и отчётов")
     sys2_count = sum(
         1
         for h in hyps
@@ -308,6 +334,9 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
     json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
     md_path.write_text(_render_markdown_summary(payload), encoding="utf-8")
     payload["saved_files"] = {"json": str(json_path), "markdown": str(md_path)}
+
+    progress.complete_stage(f"сохранено в {reports_dir}")
+    progress.finish_all()
     return payload
 
 
