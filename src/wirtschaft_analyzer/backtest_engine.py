@@ -7,15 +7,19 @@
 
 from __future__ import annotations
 
-import dataclasses
 import json
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from pycognition.temporal.graph import EventNode, TemporalEventGraph
-
+from wirtschaft_analyzer.backtest_helpers import (
+    parse_step_dt,
+    resolve_canonical_map,
+    semver_next,
+    summarize_journal_slice,
+    upsert_graph_event_node,
+)
 from wirtschaft_analyzer.capital_tracker import compute_cumulative_capital_report
 from wirtschaft_analyzer.historical_news import HistoricalNewsCache, HistoricalNewsCollector, HistoricalNewsItem
 from wirtschaft_analyzer.historical_prices import HistoricalPriceBar, HistoricalPriceCache, HistoricalPriceCollector
@@ -53,129 +57,6 @@ class BacktestConfig:
     force_refresh: bool = False
     freeze_evolution_in_test: bool = True
     current_model_override: Optional[str] = None
-
-
-def _parse_step_dt(step_key: str) -> datetime:
-    cleaned = str(step_key).strip()
-    if "T" in cleaned:
-        dt = datetime.fromisoformat(cleaned)
-        return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-    d = date.fromisoformat(cleaned[:10])
-    return datetime(d.year, d.month, d.day, 17, 0, 0, tzinfo=timezone.utc)
-
-
-def _semver_next(pipe: MarketForecastPipeline) -> str:
-    reg = getattr(pipe, "skill_registry", None)
-    versions: List[Tuple[int, int, int]] = []
-    if reg is not None and hasattr(reg, "list_versions"):
-        try:
-            items = reg.list_versions("sys1_market_signal_skill")
-        except TypeError:
-            items = reg.list_versions()
-        for item in items:
-            raw = str(getattr(item, "version", item)).lstrip("vV")
-            parts = raw.split(".")
-            if len(parts) == 3 and all(p.isdigit() for p in parts):
-                versions.append((int(parts[0]), int(parts[1]), int(parts[2])))
-    if not versions:
-        return "1.1.0"
-    maj, minor, _ = max(versions)
-    return f"{maj}.{minor + 1}.0"
-
-
-def _resolve_canonical_map(pipe: MarketForecastPipeline, tickers: Sequence[str]) -> Dict[str, str]:
-    mapping: Dict[str, str] = {}
-    for target in [pipe] + list(vars(pipe).values()):
-        c2t = getattr(target, "canonical_to_ticker", None) if target is not None else None
-        if isinstance(c2t, dict):
-            for cid, tkr in c2t.items():
-                mapping[str(tkr).upper()] = str(cid)
-    for t in tickers:
-        mapping.setdefault(t.upper(), f"equity:{t.lower()}")
-    return mapping
-
-
-def _upsert_graph_event_node(
-    graph: TemporalEventGraph,
-    *,
-    node_id: str,
-    canonical_id: str,
-    canonical_name: str,
-    node_type: str,
-    valid_time: datetime,
-    attributes: Dict[str, Any],
-) -> None:
-    kwargs: Dict[str, Any] = {
-        "node_id": node_id,
-        "canonical_id": canonical_id,
-        "canonical_name": canonical_name,
-        "name": canonical_name,
-        "node_type": node_type,
-        "entity_type": node_type,
-        "valid_time": valid_time,
-        "transaction_time": valid_time,
-        "attributes": attributes,
-    }
-    valid_fields = set()
-    if hasattr(EventNode, "model_fields"):
-        valid_fields = set(EventNode.model_fields.keys())
-    elif dataclasses.is_dataclass(EventNode):
-        valid_fields = {f.name for f in dataclasses.fields(EventNode)}
-
-    filtered = {k: v for k, v in kwargs.items() if not valid_fields or k in valid_fields}
-    node = EventNode(**filtered)
-    if hasattr(graph, "upsert_node"):
-        graph.upsert_node(node)
-    elif hasattr(graph, "add_node"):
-        graph.add_node(node)
-
-
-def _summarize_journal_slice(
-    rows: Sequence[Dict[str, Any]],
-    *,
-    daily_contribution_eur: float,
-    max_position_weight: float,
-    step_days: int,
-) -> Dict[str, Any]:
-    total = len(rows)
-    verified = [r for r in rows if r.get("direction_correct") is not None]
-    actionable = [r for r in verified if str(r.get("action_signal") or "HOLD").upper() in {"BUY", "SELL"}]
-    correct_cnt = sum(1 for r in verified if int(r.get("direction_correct") or 0) == 1)
-    hit_rate = round((correct_cnt / len(verified)) * 100.0, 2) if verified else 0.0
-
-    brier_vals = [float(r["brier_score"]) for r in verified if r.get("brier_score") is not None]
-    mean_brier = round(sum(brier_vals) / len(brier_vals), 4) if brier_vals else None
-
-    principal = round(max(1, step_days) * float(daily_contribution_eur), 2)
-    equity = principal
-    per_ticker_ret: Dict[str, float] = {}
-    raw_return_sum = 0.0
-
-    for r in actionable:
-        sig = str(r.get("action_signal") or "HOLD").upper()
-        act_delta = float(r.get("actual_delta_pct") or 0.0)
-        signed_ret = act_delta if sig == "BUY" else -act_delta
-        raw_return_sum += signed_ret
-        tkr = str(r.get("ticker") or "UNKNOWN")
-        per_ticker_ret[tkr] = round(per_ticker_ret.get(tkr, 0.0) + signed_ret, 4)
-        equity += equity * float(max_position_weight) * (signed_ret / 100.0)
-
-    pnl = round(equity - principal, 2)
-    roi = round((pnl / principal) * 100.0, 2) if principal > 0 else 0.0
-    return {
-        "decisions_total": total,
-        "verified_decisions": len(verified),
-        "actionable_signals": len(actionable),
-        "hit_rate_pct": hit_rate,
-        "mean_brier_score": mean_brier,
-        "contribution_days": max(1, step_days),
-        "principal_eur": principal,
-        "current_equity_eur": round(equity, 2),
-        "strategy_pnl_eur": pnl,
-        "roi_pct": roi,
-        "raw_signal_return_pct_sum": round(raw_return_sum, 4),
-        "per_ticker_return_pct": per_ticker_ret,
-    }
 
 
 class BitemporalBacktestEngine:
@@ -244,11 +125,10 @@ class BitemporalBacktestEngine:
                     if isinstance(px_map, dict):
                         px_map[tkr] = bar.close_price
 
-                cid = canonical_map[tkr]
-                _upsert_graph_event_node(
+                upsert_graph_event_node(
                     pipe.graph,
                     node_id=f"hist_px:{tkr}:{bar.bar_date}",
-                    canonical_id=cid,
+                    canonical_id=canonical_map[tkr],
                     canonical_name=tkr,
                     node_type="equity_quote",
                     valid_time=step_dt,
@@ -274,7 +154,7 @@ class BitemporalBacktestEngine:
             )
             for item in headlines:
                 injected_news += 1
-                _upsert_graph_event_node(
+                upsert_graph_event_node(
                     pipe.graph,
                     node_id=f"hist_news:{item.headline_hash}",
                     canonical_id=f"news:{item.headline_hash}",
@@ -374,7 +254,7 @@ class BitemporalBacktestEngine:
             split_idx = max(1, min(len(steps) - 1, int(round(len(steps) * clamped_ratio)))) if len(steps) > 1 else 1
             train_steps = steps[:split_idx]
             test_steps = steps[split_idx:]
-            split_dt = _parse_step_dt(test_steps[0]) if test_steps else (_parse_step_dt(steps[-1]) + timedelta(seconds=1))
+            split_dt = parse_step_dt(test_steps[0]) if test_steps else (parse_step_dt(steps[-1]) + timedelta(seconds=1))
 
             token_tracker = TokenEconomicsTracker(token_db_path)
             pipe = MarketForecastPipeline.from_config_file(
@@ -383,7 +263,7 @@ class BitemporalBacktestEngine:
                 enable_semantic_predictor=not self.config.offline_symbolic,
                 strategy_config_path=self.config.strategy_config_path,
             )
-            canonical_map = _resolve_canonical_map(pipe, tickers)
+            canonical_map = resolve_canonical_map(pipe, tickers)
             prev_close: Dict[str, float] = {}
             evolution_history: List[Dict[str, Any]] = []
             current_step_label = ["0/0"]
@@ -403,7 +283,7 @@ class BitemporalBacktestEngine:
                     is_test_phase = idx > split_idx
                     phase_tag = "TEST" if is_test_phase else "TRAIN"
                     current_step_label[0] = f"{idx}/{len(steps)} [{phase_tag} {step_key[:10]}]"
-                    step_dt = _parse_step_dt(step_key)
+                    step_dt = parse_step_dt(step_key)
 
                     visible_news = self._inject_step_state(
                         pipe=pipe,
@@ -419,7 +299,7 @@ class BitemporalBacktestEngine:
                     )
 
                     evolve_allowed = not (is_test_phase and self.config.freeze_evolution_in_test)
-                    next_ver = _semver_next(pipe)
+                    next_ver = semver_next(pipe)
 
                     with DeepSeekUsageInterceptor() as hook:
                         rec_res = pipe.reconcile_and_evolve(
@@ -477,19 +357,19 @@ class BitemporalBacktestEngine:
             train_rows = [r for r in all_rows if datetime.fromisoformat(str(r["decided_at"])) < split_dt]
             test_rows = [r for r in all_rows if datetime.fromisoformat(str(r["decided_at"])) >= split_dt]
 
-            train_metrics = _summarize_journal_slice(
+            train_metrics = summarize_journal_slice(
                 train_rows,
                 daily_contribution_eur=daily_eur,
                 max_position_weight=pos_weight,
                 step_days=max(1, len(train_steps)),
             )
-            test_metrics = _summarize_journal_slice(
+            test_metrics = summarize_journal_slice(
                 test_rows,
                 daily_contribution_eur=daily_eur,
                 max_position_weight=pos_weight,
                 step_days=max(1, len(test_steps)),
             )
-            overall_metrics = _summarize_journal_slice(
+            overall_metrics = summarize_journal_slice(
                 all_rows,
                 daily_contribution_eur=daily_eur,
                 max_position_weight=pos_weight,
