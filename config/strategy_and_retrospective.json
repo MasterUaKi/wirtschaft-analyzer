@@ -1,12 +1,12 @@
 {
   "_meta": {
     "file": "config/strategy_and_retrospective.json",
-    "version": "0.3.6",
+    "version": "0.3.10",
     "release_date": "2026-12-02",
     "author": "Oleh Riabtsev (MasterUaKi)",
     "repository": "https://github.com/MasterUaKi/wirtschaft-analyzer"
   },
-  "version": "0.3.6",
+  "version": "0.3.10",
   "release_date": "2026-12-02",
   "author": "Oleh Riabtsev (MasterUaKi)",
   "forecasting": {
@@ -41,6 +41,15 @@
     "hold_on_stale_data": true,
     "hold_on_low_headline_count": true
   },
+  "threshold_adaptation": {
+    "min_prob_corridor_low": 0.62,
+    "min_prob_corridor_high": 0.68,
+    "tighten_step": 0.02,
+    "relax_step": 0.02,
+    "max_recent_observations": 12,
+    "recent_window_days": 4,
+    "min_headlines_on_low_coverage_miss": 3
+  },
   "retrospective": {
     "window_days": 30,
     "reports_subdir": "retrospectives"
@@ -59,8 +68,8 @@
     },
     "expensive_openai_model": {
       "model_name": "openai-o1-pro",
-      "input_per_1m_usd": 150.00,
-      "output_per_1m_usd": 600.00
+      "input_per_1m_usd": 15.00,
+      "output_per_1m_usd": 60.00
     }
   }
 }
