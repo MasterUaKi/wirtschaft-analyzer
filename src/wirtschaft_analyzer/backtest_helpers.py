@@ -1,5 +1,5 @@
 # File: src/wirtschaft_analyzer/backtest_helpers.py
-# Version: 0.3.21 | Release Date: 2026-12-03
+# Version: 0.3.24 | Release Date: 2026-12-03
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
 # EN: Helper utilities for BitemporalBacktestEngine (SQLite WAL, SIGINT pause guard, graph ingestion, metrics).
@@ -140,16 +140,31 @@ def ingest_graph_observation(
         node_kwargs["canonical_name"] = title
 
     node = EntityNode(**node_kwargs)
-    graph.upsert_node(node)
+    method_order = (
+        ("update_node", "add_node", "upsert_node", "save_node")
+        if existing is not None
+        else ("add_node", "upsert_node", "save_node", "update_node")
+    )
+    for method_name in method_order:
+        persist_fn = getattr(graph, method_name, None)
+        if callable(persist_fn):
+            persist_fn(node)
+            break
+
     obs = EntityObservation(
         canonical_id=canonical_id,
         source_id=source_id,
         raw_uri=raw_uri,
+        title=title,
         attributes=attributes,
         valid_time=valid_time,
         transaction_time=transaction_time,
     )
-    graph.add_observation(obs)
+    for obs_method in ("ingest_observation", "add_observation", "upsert_observation", "record_observation"):
+        obs_fn = getattr(graph, obs_method, None)
+        if callable(obs_fn):
+            obs_fn(obs)
+            break
 
 
 def semver_next(pipe: MarketForecastPipeline) -> str:
