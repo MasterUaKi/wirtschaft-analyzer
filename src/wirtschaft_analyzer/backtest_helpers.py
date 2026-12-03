@@ -1,65 +1,99 @@
 # File: src/wirtschaft_analyzer/backtest_helpers.py
-# Version: 0.3.8 | Release Date: 2026-12-02
+# Version: 0.3.19 | Release Date: 2026-12-03
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Helper utilities for BitemporalBacktestEngine (EntityObservation ingestion, semver lookup, slice metrics).
-# DE: Hilfsfunktionen für BitemporalBacktestEngine (EntityObservation-Erfassung, Semver-Suche, Slice-Metriken).
+# EN: Helper utilities for BitemporalBacktestEngine (SQLite WAL, SIGINT pause guard, graph ingestion, metrics).
+# DE: Hilfsfunktionen fuer BitemporalBacktestEngine (SQLite-WAL, SIGINT-Pausenschutz, Graph-Erfassung, Metriken).
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+import signal
+import sqlite3
+import threading
+from datetime import datetime, time, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
 
-from pycognition.temporal.graph import EntityObservation, TemporalEventGraph
+from pycognition.temporal.graph import TemporalEventGraph
+from pycognition.temporal.models import EntityNode, EntityObservation
 
 from wirtschaft_analyzer.pipeline import MarketForecastPipeline
 
 
-def parse_step_dt(step_key: str) -> datetime:
+class GracefulPauseGuard:
     """
-    EN: Parses a daily (YYYY-MM-DD) or intraday ISO-8601 step key into a UTC datetime.
-    DE: Parst einen täglichen (YYYY-MM-DD) oder untertägigen ISO-8601-Schrittschlüssel in UTC-Datetime.
+    EN: Captures the first Ctrl+C (SIGINT) so active workers save checkpoints cleanly instead of aborting.
+    DE: Faengt das erste Ctrl+C (SIGINT) ab, damit aktive Worker Checkpoints sauber speichern koennen.
     """
-    cleaned = str(step_key).strip()
-    if "T" in cleaned:
-        dt = datetime.fromisoformat(cleaned)
-        return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-    d = date.fromisoformat(cleaned[:10])
-    return datetime(d.year, d.month, d.day, 17, 0, 0, tzinfo=timezone.utc)
 
+    def __init__(self, external_event: Optional[Any] = None) -> None:
+        self._local_event = threading.Event()
+        self._external_event = external_event
+        self._prev_handler: Any = None
+        self._interrupt_count = 0
 
-def semver_next(pipe: MarketForecastPipeline) -> str:
-    """
-    EN: Computes the next minor semantic version for System 1 skill evolution (e.g. 1.1.0 -> 1.2.0).
-    DE: Berechnet die nächste Minor-Version für die System-1-Skill-Evolution (z. B. 1.1.0 -> 1.2.0).
-    """
-    reg = getattr(pipe, "skill_registry", None)
-    versions: List[Tuple[int, int, int]] = []
-    if reg is not None and hasattr(reg, "list_versions"):
+    @property
+    def pause_requested(self) -> bool:
+        ext_set = False
+        if self._external_event is not None:
+            try:
+                ext_set = bool(self._external_event.is_set())
+            except Exception:
+                ext_set = False
+        return self._local_event.is_set() or ext_set
+
+    def _on_sigint(self, signum: int, frame: Any) -> None:
+        self._interrupt_count += 1
+        self._local_event.set()
+        if self._external_event is not None:
+            try:
+                self._external_event.set()
+            except Exception:
+                pass
+        if self._interrupt_count >= 2:
+            raise KeyboardInterrupt("Forced abort on second Ctrl+C")
+
+    def __enter__(self) -> "GracefulPauseGuard":
         try:
-            items = reg.list_versions("sys1_market_signal_skill")
-        except TypeError:
-            items = reg.list_versions()
-        for item in items:
-            raw = str(getattr(item, "version", item)).lstrip("vV")
-            parts = raw.split(".")
-            if len(parts) == 3 and all(p.isdigit() for p in parts):
-                versions.append((int(parts[0]), int(parts[1]), int(parts[2])))
-    if not versions:
-        return "1.1.0"
-    maj, minor, _ = max(versions)
-    return f"{maj}.{minor + 1}.0"
+            self._prev_handler = signal.getsignal(signal.SIGINT)
+            signal.signal(signal.SIGINT, self._on_sigint)
+        except Exception:
+            self._prev_handler = None
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        if self._prev_handler is not None:
+            try:
+                signal.signal(signal.SIGINT, self._prev_handler)
+            except Exception:
+                pass
+
+
+def enable_sqlite_wal_mode(data_dir: Path) -> None:
+    for db_file in data_dir.glob("*.db"):
+        try:
+            conn = sqlite3.connect(str(db_file))
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.close()
+        except Exception:
+            continue
+
+
+def parse_step_dt(step_key: str) -> datetime:
+    cleaned = str(step_key).strip()
+    if len(cleaned) == 10:
+        d_val = datetime.fromisoformat(cleaned).date()
+        return datetime.combine(d_val, time(17, 0, 0), tzinfo=timezone.utc)
+    dt = datetime.fromisoformat(cleaned)
+    return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 def bind_pipeline_tickers(pipe: MarketForecastPipeline, tickers: Sequence[str]) -> Dict[str, str]:
-    """
-    EN: Registers canonical IDs for all watchlist tickers inside pipeline & collector lookup maps.
-    DE: Registriert kanonische IDs für alle Watchlist-Ticker in den Zuordnungstabellen der Pipeline.
-    """
     mapping: Dict[str, str] = {}
-    for t in tickers:
-        t_up = t.upper()
-        cid = pipe._ticker_to_canonical.get(t_up) or f"equity:{t_up.lower()}"
+    for tkr in tickers:
+        t_up = tkr.upper()
+        cid = f"asset:{t_up}"
         pipe._ticker_to_canonical[t_up] = cid
         pipe._canonical_to_ticker[cid] = t_up
         mapping[t_up] = cid
@@ -77,70 +111,88 @@ def ingest_graph_observation(
     valid_time: datetime,
     transaction_time: datetime,
 ) -> None:
-    """
-    EN: Ingests a bitemporal EntityObservation into TemporalEventGraph matching live feed semantics.
-    DE: Erfasst eine bitemporale EntityObservation im TemporalEventGraph analog zum Live-Feed-Collector.
-    """
-    graph.ingest_observation(
-        EntityObservation(
-            canonical_id=canonical_id,
-            source_id=source_id,
-            raw_uri=raw_uri,
-            title=title,
-            attributes=attributes,
-            valid_time=valid_time,
-            transaction_time=transaction_time,
-        )
+    existing = graph.get_node(canonical_id)
+    merged_attrs = dict(existing.attributes) if existing else {}
+    merged_attrs.update(attributes)
+    first_seen = existing.first_seen if existing else valid_time
+
+    node = EntityNode(
+        canonical_id=canonical_id,
+        entity_type="market_entity",
+        canonical_name=title,
+        aliases=existing.aliases if existing else [],
+        attributes=merged_attrs,
+        first_seen=first_seen,
+        last_seen=valid_time,
     )
+    graph.upsert_node(node)
+    obs = EntityObservation(
+        canonical_id=canonical_id,
+        source_id=source_id,
+        raw_uri=raw_uri,
+        attributes=attributes,
+        valid_time=valid_time,
+        transaction_time=transaction_time,
+    )
+    graph.add_observation(obs)
+
+
+def semver_next(pipe: MarketForecastPipeline) -> str:
+    active = pipe.skill_registry.get_active("sys1_market_signal_skill")
+    if active is None:
+        return "1.1.0"
+    parts = str(getattr(active, "version", "1.0.0")).split(".")
+    try:
+        major = int(parts[0])
+        minor = int(parts[1]) + 1
+        return f"{major}.{minor}.0"
+    except (IndexError, ValueError):
+        return "1.1.0"
 
 
 def summarize_journal_slice(
-    rows: Sequence[Dict[str, Any]],
+    rows: List[Dict[str, Any]],
     *,
     daily_contribution_eur: float,
     max_position_weight: float,
     step_days: int,
 ) -> Dict[str, Any]:
-    """
-    EN: Computes hit rate, Brier score, simulated EUR capital growth, and per-ticker returns for a slice.
-    DE: Berechnet Trefferquote, Brier-Score, simuliertes EUR-Kapitalwachstum und Ticker-Renditen für einen Abschnitt.
-    """
-    total = len(rows)
-    verified = [r for r in rows if r.get("direction_correct") is not None]
-    actionable = [r for r in verified if str(r.get("action_signal") or "HOLD").upper() in {"BUY", "SELL"}]
-    correct_cnt = sum(1 for r in verified if int(r.get("direction_correct") or 0) == 1)
-    hit_rate = round((correct_cnt / len(verified)) * 100.0, 2) if verified else 0.0
+    verified = [r for r in rows if r.get("verified_at") is not None]
+    actionable = [r for r in verified if str(r.get("signal_action") or "").upper() in {"BUY", "SELL"}]
+    correct = [r for r in verified if r.get("direction_correct") is True]
+    briers = [float(r["brier_score"]) for r in verified if r.get("brier_score") is not None]
 
-    brier_vals = [float(r["brier_score"]) for r in verified if r.get("brier_score") is not None]
-    mean_brier = round(sum(brier_vals) / len(brier_vals), 4) if brier_vals else None
-
-    principal = round(max(1, step_days) * float(daily_contribution_eur), 2)
+    principal = float(daily_contribution_eur) * float(max(1, step_days))
     equity = principal
-    per_ticker_ret: Dict[str, float] = {}
     raw_return_sum = 0.0
+    per_ticker: Dict[str, float] = {}
 
     for r in actionable:
-        sig = str(r.get("action_signal") or "HOLD").upper()
-        act_delta = float(r.get("actual_delta_pct") or 0.0)
-        signed_ret = act_delta if sig == "BUY" else -act_delta
-        raw_return_sum += signed_ret
         tkr = str(r.get("ticker") or "UNKNOWN")
-        per_ticker_ret[tkr] = round(per_ticker_ret.get(tkr, 0.0) + signed_ret, 4)
-        equity += equity * float(max_position_weight) * (signed_ret / 100.0)
+        act = str(r.get("signal_action") or "HOLD").upper()
+        actual_delta = float(r.get("actual_delta_pct") or 0.0)
+        signed_ret = actual_delta if act == "BUY" else -actual_delta
+        raw_return_sum += signed_ret
+        per_ticker[tkr] = round(per_ticker.get(tkr, 0.0) + signed_ret, 4)
+        alloc = equity * float(max_position_weight)
+        equity += alloc * (signed_ret / 100.0)
 
-    pnl = round(equity - principal, 2)
-    roi = round((pnl / principal) * 100.0, 2) if principal > 0 else 0.0
+    pnl = equity - principal
+    roi_pct = (pnl / principal * 100.0) if principal > 0 else 0.0
+    hit_rate = (len(correct) / len(verified) * 100.0) if verified else 0.0
+    mean_brier = round(sum(briers) / len(briers), 4) if briers else None
+
     return {
-        "decisions_total": total,
+        "decisions_total": len(rows),
         "verified_decisions": len(verified),
         "actionable_signals": len(actionable),
-        "hit_rate_pct": hit_rate,
+        "hit_rate_pct": round(hit_rate, 2),
         "mean_brier_score": mean_brier,
-        "contribution_days": max(1, step_days),
-        "principal_eur": principal,
+        "contribution_days": int(max(1, step_days)),
+        "principal_eur": round(principal, 2),
         "current_equity_eur": round(equity, 2),
-        "strategy_pnl_eur": pnl,
-        "roi_pct": roi,
+        "strategy_pnl_eur": round(pnl, 2),
+        "roi_pct": round(roi_pct, 2),
         "raw_signal_return_pct_sum": round(raw_return_sum, 4),
-        "per_ticker_return_pct": per_ticker_ret,
+        "per_ticker_return_pct": per_ticker,
     }

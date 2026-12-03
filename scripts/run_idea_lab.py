@@ -1,9 +1,9 @@
 # File: scripts/run_idea_lab.py
-# Version: 0.3.14 | Release Date: 2026-12-03
+# Version: 0.3.19 | Release Date: 2026-12-03
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: CLI runner for parallel zero-token StrategyIdeaLab with live EN/DE worker dashboard and reports.
-# DE: CLI-Runner für paralleles tokenfreies StrategyIdeaLab mit EN/DE-Live-Dashboard und Berichten.
+# EN: CLI runner for zero-token StrategyIdeaLab with incremental saving, Ctrl+C pause, and auto-resume.
+# DE: CLI-Runner fuer tokenfreies StrategyIdeaLab mit schrittweiser Speicherung, Ctrl+C-Pause und Auto-Resume.
 
 from __future__ import annotations
 
@@ -23,13 +23,13 @@ def _render_idea_lab_markdown(payload: Dict[str, Any]) -> str:
     exec_info = payload.get("execution") or {}
     best = payload.get("best_idea")
     lines = [
-        f"# Parallel Zero-Token Strategy Idea Lab Report (Depth: `{depth['raw_spec']}`, `0` LLM Tokens)",
+        f"# Strategy Idea Lab Report (Status: `{payload.get('status', 'completed')}`, Depth: `{depth['raw_spec']}`, `0` LLM Tokens)",
         "",
         f"- **Generated at:** `{payload['generated_at']}`",
-        f"- **Parallelism:** `{exec_info.get('worker_threads', 5)}` CPU worker threads + `{exec_info.get('monitoring_threads', 1)}` monitoring thread (`process_pool={exec_info.get('use_process_pool', True)}`)",
+        f"- **Execution:** `{exec_info.get('worker_threads', 1)}` CPU worker(s) + `{exec_info.get('monitoring_threads', 1)}` monitoring thread (`in_memory={exec_info.get('in_memory_workers', True)}`)",
         f"- **Depth / Interval:** `{depth['raw_spec']}` (`unit={depth['unit']}`, `interval={depth['bar_interval']}`)",
         f"- **Train / Out-of-Sample Test split:** `{payload['train_ratio']:.0%}` / `{1.0 - payload['train_ratio']:.0%}`",
-        f"- **Candidates evaluated:** `{payload['candidates_evaluated']}` (tokens spent: `{payload['total_tokens_spent']}`)",
+        f"- **Candidates evaluated:** `{payload['candidates_evaluated']}` / `{payload.get('candidates_total', payload['candidates_evaluated'])}` (tokens spent: `{payload['total_tokens_spent']}`)",
         "",
     ]
 
@@ -115,6 +115,7 @@ async def _run_idea_lab_cli(args: argparse.Namespace) -> Dict[str, Any]:
         horizon_seconds=args.horizon_seconds,
         skip_fetch=not bool(args.fetch_first),
         worker_threads=args.workers,
+        fresh_start=bool(getattr(args, "fresh", False)),
         progress=progress,
     )
 
@@ -134,7 +135,7 @@ async def _run_idea_lab_cli(args: argparse.Namespace) -> Dict[str, Any]:
     result["saved_files"] = {"json": str(json_path), "markdown": str(md_path)}
 
     applied = False
-    if args.apply_best_to_config and result.get("best_idea") is not None:
+    if args.apply_best_to_config and result.get("best_idea") is not None and result.get("status") == "completed":
         applied = _apply_best_policy_to_strategy_file(Path(args.strategy_config), result["best_idea"])
     result["applied_best_to_strategy_config"] = applied
     return result
@@ -142,7 +143,7 @@ async def _run_idea_lab_cli(args: argparse.Namespace) -> Dict[str, Any]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Run parallel zero-token StrategyIdeaLab threshold grid search on cached historical market data."
+        description="Run zero-token StrategyIdeaLab with incremental saving, Ctrl+C pause, and auto-resume."
     )
     parser.add_argument("--watchlist", default="config/watchlist.json", help="Path to watchlist JSON.")
     parser.add_argument("--strategy-config", default="config/strategy_and_retrospective.json", help="Strategy JSON.")
@@ -158,6 +159,7 @@ def main() -> None:
     parser.add_argument("--horizon-seconds", type=int, default=None, help="Override forecast horizon in seconds.")
     parser.add_argument("--max-candidates", type=int, default=None, help="Optional cap on number of grid candidates.")
     parser.add_argument("--fetch-first", action="store_true", help="Refresh historical cache once before grid sweep.")
+    parser.add_argument("--fresh", action="store_true", help="Ignore existing checkpoint and start from scratch.")
     parser.add_argument("--apply-best-to-config", action="store_true", help="Write winning thresholds to --strategy-config.")
     args = parser.parse_args()
 
