@@ -1,5 +1,5 @@
 # File: src/wirtschaft_analyzer/backtest_helpers.py
-# Version: 0.3.19 | Release Date: 2026-12-03
+# Version: 0.3.20 | Release Date: 2026-12-03
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
 # EN: Helper utilities for BitemporalBacktestEngine (SQLite WAL, SIGINT pause guard, graph ingestion, metrics).
@@ -15,7 +15,17 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from pycognition.temporal.graph import TemporalEventGraph
-from pycognition.temporal.models import EntityNode, EntityObservation
+
+try:
+    from pycognition.temporal import EntityNode, EntityObservation
+except ImportError:
+    try:
+        from pycognition.temporal.graph import EntityNode, EntityObservation  # type: ignore[attr-defined]
+    except ImportError:
+        try:
+            from pycognition.temporal.entities import EntityNode, EntityObservation  # type: ignore[no-redef]
+        except ImportError:
+            from pycognition.models import EntityNode, EntityObservation  # type: ignore[no-redef]
 
 from wirtschaft_analyzer.pipeline import MarketForecastPipeline
 
