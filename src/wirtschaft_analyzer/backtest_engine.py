@@ -1,17 +1,18 @@
 # File: src/wirtschaft_analyzer/backtest_engine.py
-# Version: 0.3.8 | Release Date: 2026-12-02
+# Version: 0.3.12 | Release Date: 2026-12-03
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Look-ahead-free Bitemporal Replay backtesting engine with Train/Test split, skill evolution, and economics.
-# DE: Look-Ahead-freie Bitemporal-Replay-Backtest-Engine mit Train/Test-Split, Skill-Evolution und Ökonomie.
+# EN: Look-ahead-free Bitemporal Replay backtesting engine with deduplicated graph ingestion and economics.
+# DE: Look-Ahead-freie Bitemporal-Replay-Backtest-Engine mit deduplizierter Graph-Erfassung und Ökonomie.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from wirtschaft_analyzer.backtest_helpers import (
     bind_pipeline_tickers,
@@ -57,6 +58,7 @@ class BacktestConfig:
     force_refresh: bool = False
     freeze_evolution_in_test: bool = True
     current_model_override: Optional[str] = None
+    max_workers: Optional[int] = None
 
 
 class BitemporalBacktestEngine:
@@ -72,9 +74,11 @@ class BitemporalBacktestEngine:
         config: BacktestConfig,
         *,
         progress: Optional[StageProgressTracker] = None,
+        on_step_progress: Optional[Callable[[int, int, str, str], None]] = None,
     ) -> None:
         self.config = config
         self.progress = progress
+        self.on_step_progress = on_step_progress
 
     def _load_watchlist(self) -> Tuple[List[str], Dict[str, str], int]:
         wl_path = Path(self.config.watchlist_path)
@@ -109,10 +113,11 @@ class BitemporalBacktestEngine:
         price_cache: HistoricalPriceCache,
         news_cache: HistoricalNewsCache,
         prev_close_by_ticker: Dict[str, float],
+        ingested_news_hashes: Set[str],
         lookback_days: int,
         lookback_seconds: Optional[int],
     ) -> int:
-        injected_news = 0
+        visible_news = 0
         for tkr in tickers:
             bar: Optional[HistoricalPriceBar] = price_cache.get_bar_on_or_before(tkr, step_key)
             if bar is not None:
@@ -148,7 +153,10 @@ class BitemporalBacktestEngine:
                 lookback_seconds=lookback_seconds,
             )
             for item in headlines:
-                injected_news += 1
+                visible_news += 1
+                if item.headline_hash in ingested_news_hashes:
+                    continue
+                ingested_news_hashes.add(item.headline_hash)
                 ingest_graph_observation(
                     pipe.graph,
                     canonical_id=f"news:{item.headline_hash}",
@@ -165,14 +173,18 @@ class BitemporalBacktestEngine:
                     valid_time=datetime.fromisoformat(item.published_at),
                     transaction_time=step_dt,
                 )
-        return injected_news
+        return visible_news
 
     async def run(self, *, reference_time: Optional[datetime] = None) -> Dict[str, Any]:
         tickers, queries, wl_horizon = self._load_watchlist()
         raw_cfg = self._load_strategy_raw()
         cap_plan = raw_cfg.get("capital_plan") if isinstance(raw_cfg.get("capital_plan"), dict) else {}
+        exec_cfg = raw_cfg.get("execution") if isinstance(raw_cfg.get("execution"), dict) else {}
         pricing_cfg = load_token_pricing_config(config_path=self.config.strategy_config_path, raw_config=raw_cfg)
 
+        net_workers = self.config.max_workers or int(
+            exec_cfg.get("max_concurrent_network_requests") or exec_cfg.get("worker_threads") or 5
+        )
         cur_model = self.config.current_model_override or pricing_cfg.current_model.model_name
         daily_eur = (
             float(self.config.daily_contribution_eur)
@@ -212,8 +224,15 @@ class BitemporalBacktestEngine:
         token_db_path = data_dir / "token_ledger.db"
 
         try:
+            px_status = ["проверка"]
+            px_frac = [0.0]
             if self.progress:
-                self.progress.start_stage("prices", f"Исторические котировки ({win.spec.raw_spec})")
+                self.progress.start_stage(
+                    "prices",
+                    f"Исторические котировки ({win.spec.raw_spec})",
+                    status_fn=lambda: px_status[0],
+                    progress_fraction_fn=lambda: px_frac[0],
+                )
             bars_fetched: Dict[str, int] = {}
             if not self.config.skip_fetch:
                 p_col = HistoricalPriceCollector(price_cache)
@@ -223,12 +242,24 @@ class BitemporalBacktestEngine:
                     config_path=self.config.strategy_config_path,
                     reference_time=reference_time,
                     force_refresh=self.config.force_refresh,
+                    max_workers=net_workers,
+                    on_progress=lambda i, tot, tk: (
+                        px_status.__setitem__(0, f"{i}/{tot} ({tk})"),
+                        px_frac.__setitem__(0, i / max(1, tot)),
+                    ),
                 )
             if self.progress:
                 self.progress.complete_stage(f"тикеров: {len(tickers)}")
 
+            nw_status = ["проверка"]
+            nw_frac = [0.0]
             if self.progress:
-                self.progress.start_stage("news", f"Исторические новости ({win.spec.raw_spec})")
+                self.progress.start_stage(
+                    "news",
+                    f"Исторические новости ({win.spec.raw_spec})",
+                    status_fn=lambda: nw_status[0],
+                    progress_fraction_fn=lambda: nw_frac[0],
+                )
             news_fetched: Dict[str, int] = {}
             if not self.config.skip_fetch:
                 n_col = HistoricalNewsCollector(news_cache)
@@ -237,6 +268,11 @@ class BitemporalBacktestEngine:
                     depth_spec=win.spec,
                     config_path=self.config.strategy_config_path,
                     reference_time=reference_time,
+                    max_workers=net_workers,
+                    on_progress=lambda ti, ttot, tk, wi, wtot: (
+                        nw_status.__setitem__(0, f"{ti}/{ttot} ({tk}) окно {wi}/{wtot}"),
+                        nw_frac.__setitem__(0, ((ti - 1) + (wi / max(1, wtot))) / max(1, ttot)),
+                    ),
                 )
             if self.progress:
                 self.progress.complete_stage(f"новых заголовков: {sum(news_fetched.values())}")
@@ -260,14 +296,18 @@ class BitemporalBacktestEngine:
             )
             canonical_map = bind_pipeline_tickers(pipe, tickers)
             prev_close: Dict[str, float] = {}
+            ingested_hashes: Set[str] = set()
             evolution_history: List[Dict[str, Any]] = []
-            current_step_label = ["0/0"]
+            total_steps = len(steps)
+            current_step_label = [f"1/{total_steps} [TRAIN {steps[0][:10]}]"]
+            step_frac = [0.0]
 
             if self.progress:
                 self.progress.start_stage(
                     "replay",
-                    f"Битемпоральный реплей ({len(steps)} шагов: Train {len(train_steps)} / Test {len(test_steps)})",
+                    f"Битемпоральный реплей ({total_steps} шагов: Train {len(train_steps)} / Test {len(test_steps)})",
                     status_fn=lambda: f"шаг {current_step_label[0]}",
+                    progress_fraction_fn=lambda: step_frac[0],
                 )
 
             lookback_days = 1 if win.spec.unit == "hour" else 7
@@ -277,9 +317,12 @@ class BitemporalBacktestEngine:
                 for idx, step_key in enumerate(steps, start=1):
                     is_test_phase = idx > split_idx
                     phase_tag = "TEST" if is_test_phase else "TRAIN"
-                    current_step_label[0] = f"{idx}/{len(steps)} [{phase_tag} {step_key[:10]}]"
-                    step_dt = parse_step_dt(step_key)
+                    current_step_label[0] = f"{idx}/{total_steps} [{phase_tag} {step_key[:10]}]"
+                    step_frac[0] = (idx - 1) / max(1, total_steps)
+                    if self.on_step_progress is not None:
+                        self.on_step_progress(idx, total_steps, phase_tag, step_key)
 
+                    step_dt = parse_step_dt(step_key)
                     visible_news = self._inject_step_state(
                         pipe=pipe,
                         step_dt=step_dt,
@@ -289,6 +332,7 @@ class BitemporalBacktestEngine:
                         price_cache=price_cache,
                         news_cache=news_cache,
                         prev_close_by_ticker=prev_close,
+                        ingested_news_hashes=ingested_hashes,
                         lookback_days=lookback_days,
                         lookback_seconds=lookback_sec,
                     )
@@ -336,10 +380,12 @@ class BitemporalBacktestEngine:
                         completion_tokens=hook.completion_tokens,
                         source=f"backtest_{phase_tag.lower()}",
                     )
+                    step_frac[0] = idx / max(1, total_steps)
+                    await asyncio.sleep(0)
             finally:
                 if self.progress:
                     self.progress.complete_stage(
-                        f"шагов: {len(steps)}, эволюций навыка: {len(evolution_history)}"
+                        f"шагов: {total_steps}, эволюций навыка: {len(evolution_history)}"
                     )
                 all_rows = pipe.journal.list_decisions_with_outcomes()
                 active_skill = pipe.skill_registry.get_active("sys1_market_signal_skill")
@@ -396,7 +442,7 @@ class BitemporalBacktestEngine:
                 self.progress.complete_stage("метрики готовы")
 
             return {
-                "version": "0.3.8",
+                "version": "0.3.12",
                 "generated_at": datetime.now(timezone.utc).isoformat(),
                 "mode": "offline_symbolic" if self.config.offline_symbolic else f"hybrid_llm ({cur_model})",
                 "depth": {

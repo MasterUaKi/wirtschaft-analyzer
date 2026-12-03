@@ -1,19 +1,21 @@
 # File: src/wirtschaft_analyzer/historical_prices.py
-# Version: 0.3.6 | Release Date: 2026-12-02
+# Version: 0.3.12 | Release Date: 2026-12-03
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Historical OHLCV quote collector and SQLite cache supporting hourly, daily, monthly, and yearly depth.
-# DE: Historischer OHLCV-Kurs-Sammler und SQLite-Cache für stündliche, tägliche, monatliche und jährliche Tiefe.
+# EN: Concurrent historical OHLCV quote collector and SQLite cache supporting hourly, daily, monthly, and yearly depth.
+# DE: Paralleler historischer OHLCV-Kurs-Sammler und SQLite-Cache für stündliche, tägliche, monatliche und jährliche Tiefe.
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 import httpx
 
 from wirtschaft_analyzer.history_depth import HistoricalDepthSpec, load_historical_depth_config
@@ -36,6 +38,20 @@ class HistoricalPriceBar:
     source: str = "stooq_csv"
 
 
+def _resolve_network_workers(config_path: str | Path, explicit_workers: Optional[int]) -> int:
+    if explicit_workers is not None:
+        return max(1, int(explicit_workers))
+    p = Path(config_path)
+    if p.exists():
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            ex = raw.get("execution") if isinstance(raw, dict) and isinstance(raw.get("execution"), dict) else {}
+            return max(1, int(ex.get("max_concurrent_network_requests") or ex.get("worker_threads") or 5))
+        except Exception:
+            pass
+    return 5
+
+
 def to_stooq_symbol(ticker: str) -> str:
     cleaned = str(ticker or "").strip().lower()
     if "." in cleaned:
@@ -51,10 +67,6 @@ def to_yahoo_symbol(ticker: str) -> str:
 
 
 def parse_stooq_historical_csv(ticker: str, csv_text: str) -> List[HistoricalPriceBar]:
-    """
-    EN: Parses Stooq historical daily CSV (`Date,Open,High,Low,Close,Volume`) into sorted price bars.
-    DE: Parst historische Stooq-Tagesdaten im CSV-Format in sortierte Kurskerzen.
-    """
     bars: List[HistoricalPriceBar] = []
     reader = csv.DictReader(io.StringIO(csv_text.strip()))
     for row in reader:
@@ -95,10 +107,6 @@ def parse_yahoo_historical_json(
     *,
     intraday: bool = False,
 ) -> List[HistoricalPriceBar]:
-    """
-    EN: Parses Yahoo Finance v8 chart JSON response (`interval=1d`, `1h`, or `5m`) into sorted OHLCV bars.
-    DE: Parst eine Yahoo-Finance-v8-Chart-JSON-Antwort (`interval=1d`, `1h` oder `5m`) in sortierte OHLCV-Kerzen.
-    """
     chart = payload.get("chart") if isinstance(payload, dict) else None
     results = chart.get("result") if isinstance(chart, dict) else None
     if not isinstance(results, list) or not results:
@@ -255,10 +263,6 @@ class HistoricalPriceCache:
         ]
 
     def get_bar_on_or_before(self, ticker: str, as_of_date: date | datetime | str) -> Optional[HistoricalPriceBar]:
-        """
-        EN: Returns the latest available bar on or before `as_of_date` (strictly prevents look-ahead bias).
-        DE: Liefert die letzte verfügbare Kerze am oder vor `as_of_date` (verhindert Look-Ahead-Bias).
-        """
         d_str = as_of_date.isoformat() if isinstance(as_of_date, (date, datetime)) else str(as_of_date)
         cur = self.conn.execute(
             "SELECT * FROM daily_bars WHERE ticker = ? AND bar_date <= ? ORDER BY bar_date DESC LIMIT 1",
@@ -302,8 +306,8 @@ class HistoricalPriceCache:
 
 class HistoricalPriceCollector:
     """
-    EN: Downloads historical quotes from Stooq CSV or Yahoo Finance JSON across configured depth windows.
-    DE: Lädt historische Kurse von Stooq CSV oder Yahoo Finance JSON für konfigurierte Tiefenfenster.
+    EN: Concurrently downloads historical quotes from Stooq CSV or Yahoo Finance JSON across configured depth windows.
+    DE: Lädt historische Kurse parallel von Stooq CSV oder Yahoo Finance JSON für konfigurierte Tiefenfenster.
     """
 
     def __init__(
@@ -316,6 +320,48 @@ class HistoricalPriceCollector:
         self.cache = cache
         self._external_client = client
         self.timeout_seconds = float(timeout_seconds)
+
+    async def _download_remote_bars(
+        self,
+        ticker: str,
+        *,
+        start_date: date,
+        end_date: date,
+        interval: str,
+        client: httpx.AsyncClient,
+    ) -> List[HistoricalPriceBar]:
+        t_up = ticker.upper()
+        is_intraday = interval in {"1m", "2m", "5m", "15m", "30m", "60m", "1h"}
+        stooq_sym = to_stooq_symbol(t_up)
+        d1 = start_date.strftime("%Y%m%d")
+        d2 = end_date.strftime("%Y%m%d")
+        stooq_url = f"https://stooq.com/q/d/l/?s={stooq_sym}&d1={d1}&d2={d2}&i=d"
+
+        yahoo_sym = to_yahoo_symbol(t_up)
+        p1 = int(datetime.combine(start_date, time.min, tzinfo=timezone.utc).timestamp())
+        p2 = int(datetime.combine(end_date, time.max, tzinfo=timezone.utc).timestamp())
+        yahoo_url = (
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{yahoo_sym}"
+            f"?period1={p1}&period2={p2}&interval={interval}"
+        )
+
+        bars: List[HistoricalPriceBar] = []
+        if not is_intraday:
+            try:
+                resp = await client.get(stooq_url)
+                if resp.status_code == 200 and "Date" in resp.text:
+                    bars = parse_stooq_historical_csv(t_up, resp.text)
+            except Exception:
+                bars = []
+
+        if not bars:
+            try:
+                y_resp = await client.get(yahoo_url)
+                if y_resp.status_code == 200:
+                    bars = parse_yahoo_historical_json(t_up, y_resp.json(), intraday=is_intraday)
+            except Exception:
+                bars = []
+        return bars
 
     async def fetch_ticker_history(
         self,
@@ -335,40 +381,13 @@ class HistoricalPriceCollector:
             if len(cached) >= max(1, int(expected_days * 0.55)):
                 return cached
 
-        stooq_sym = to_stooq_symbol(t_up)
-        d1 = start_date.strftime("%Y%m%d")
-        d2 = end_date.strftime("%Y%m%d")
-        stooq_url = f"https://stooq.com/q/d/l/?s={stooq_sym}&d1={d1}&d2={d2}&i=d"
-
-        yahoo_sym = to_yahoo_symbol(t_up)
-        p1 = int(datetime.combine(start_date, time.min, tzinfo=timezone.utc).timestamp())
-        p2 = int(datetime.combine(end_date, time.max, tzinfo=timezone.utc).timestamp())
-        yahoo_url = (
-            f"https://query1.finance.yahoo.com/v8/finance/chart/{yahoo_sym}"
-            f"?period1={p1}&period2={p2}&interval={interval}"
-        )
-
-        headers = {"User-Agent": "Mozilla/5.0 (compatible; WirtschaftAnalyzer/0.3.6)"}
+        headers = {"User-Agent": "Mozilla/5.0 (compatible; WirtschaftAnalyzer/0.3.12)"}
         owns_client = self._external_client is None
         client = self._external_client or httpx.AsyncClient(timeout=self.timeout_seconds, headers=headers)
-
-        bars: List[HistoricalPriceBar] = []
         try:
-            if not is_intraday:
-                try:
-                    resp = await client.get(stooq_url)
-                    if resp.status_code == 200 and "Date" in resp.text:
-                        bars = parse_stooq_historical_csv(t_up, resp.text)
-                except Exception:
-                    bars = []
-
-            if not bars:
-                try:
-                    y_resp = await client.get(yahoo_url)
-                    if y_resp.status_code == 200:
-                        bars = parse_yahoo_historical_json(t_up, y_resp.json(), intraday=is_intraday)
-                except Exception:
-                    bars = []
+            bars = await self._download_remote_bars(
+                t_up, start_date=start_date, end_date=end_date, interval=interval, client=client
+            )
         finally:
             if owns_client:
                 await client.aclose()
@@ -387,25 +406,58 @@ class HistoricalPriceCollector:
         config_path: str | Path = "config/strategy_and_retrospective.json",
         reference_time: Optional[datetime] = None,
         force_refresh: Optional[bool] = None,
+        max_workers: Optional[int] = None,
+        on_progress: Optional[Callable[[int, int, str], None]] = None,
     ) -> Dict[str, int]:
-        """
-        EN: Collects historical price bars for all `tickers` using the configured depth ('1h', '1d', '1mo', '1y').
-        DE: Sammelt historische Kurskerzen für alle `tickers` anhand der konfigurierten Tiefe ('1h', '1d', '1mo', '1y').
-        """
         win = load_historical_depth_config(
             config_path=config_path,
             depth_override=depth_spec,
             reference_time=reference_time,
         )
         refresh = win.spec.force_refresh if force_refresh is None else bool(force_refresh)
+        workers = _resolve_network_workers(config_path, max_workers)
+        sem = asyncio.Semaphore(workers)
+        total_tickers = len(tickers)
+        completed = [0]
         summary: Dict[str, int] = {}
-        for ticker in tickers:
-            bars = await self.fetch_ticker_history(
-                ticker,
-                start_date=win.start_date,
-                end_date=win.end_date,
-                interval=win.spec.bar_interval,
-                force_refresh=refresh,
+
+        headers = {"User-Agent": "Mozilla/5.0 (compatible; WirtschaftAnalyzer/0.3.12)"}
+        owns_client = self._external_client is None
+        client = self._external_client or httpx.AsyncClient(timeout=self.timeout_seconds, headers=headers)
+
+        async def _worker(t_raw: str) -> None:
+            t_up = t_raw.upper()
+            is_intraday = win.spec.bar_interval in {"1m", "2m", "5m", "15m", "30m", "60m", "1h"}
+            async with sem:
+                if not refresh and not is_intraday:
+                    cached = self.cache.get_bars(t_up, start_date=win.start_date, end_date=win.end_date)
+                    expected_days = max(1, (win.end_date - win.start_date).days)
+                    if len(cached) >= max(1, int(expected_days * 0.55)):
+                        summary[t_up] = len(cached)
+                        completed[0] += 1
+                        if on_progress is not None:
+                            on_progress(completed[0], total_tickers, t_up)
+                        return
+
+                bars = await self._download_remote_bars(
+                    t_up,
+                    start_date=win.start_date,
+                    end_date=win.end_date,
+                    interval=win.spec.bar_interval,
+                    client=client,
+                )
+            if bars:
+                self.cache.upsert_bars(bars)
+            summary[t_up] = len(bars) if is_intraday else len(
+                self.cache.get_bars(t_up, start_date=win.start_date, end_date=win.end_date)
             )
-            summary[ticker.upper()] = len(bars)
+            completed[0] += 1
+            if on_progress is not None:
+                on_progress(completed[0], total_tickers, t_up)
+
+        try:
+            await asyncio.gather(*(_worker(t) for t in tickers))
+        finally:
+            if owns_client:
+                await client.aclose()
         return summary

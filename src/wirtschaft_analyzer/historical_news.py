@@ -1,13 +1,15 @@
 # File: src/wirtschaft_analyzer/historical_news.py
-# Version: 0.3.6 | Release Date: 2026-12-02
+# Version: 0.3.12 | Release Date: 2026-12-03
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Date-windowed historical RSS news collector supporting hourly, daily, monthly, and yearly depth.
-# DE: Zeitfenster-Sammler für historische RSS-Nachrichten mit stündlicher, täglicher, monatlicher und jährlicher Tiefe.
+# EN: Concurrent date-windowed historical RSS news collector supporting hourly, daily, monthly, and yearly depth.
+# DE: Paralleler Zeitfenster-Sammler für historische RSS-Nachrichten (stündlich, täglich, monatlich, jährlich).
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import re
 import sqlite3
 import urllib.parse
@@ -16,7 +18,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import httpx
 
 from wirtschaft_analyzer.history_depth import HistoricalDepthSpec, load_historical_depth_config
@@ -48,6 +50,20 @@ class HistoricalNewsItem:
     source_name: str
     link: str
     sentiment_score: float
+
+
+def _resolve_network_workers(config_path: str | Path, explicit_workers: Optional[int]) -> int:
+    if explicit_workers is not None:
+        return max(1, int(explicit_workers))
+    p = Path(config_path)
+    if p.exists():
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            ex = raw.get("execution") if isinstance(raw, dict) and isinstance(raw.get("execution"), dict) else {}
+            return max(1, int(ex.get("max_concurrent_network_requests") or ex.get("worker_threads") or 5))
+        except Exception:
+            pass
+    return 5
 
 
 def score_headline_sentiment(title: str) -> float:
@@ -90,10 +106,6 @@ def parse_google_news_rss_items(
     min_dt: Optional[datetime] = None,
     max_dt: Optional[datetime] = None,
 ) -> List[HistoricalNewsItem]:
-    """
-    EN: Parses Google News RSS XML into deduplicated HistoricalNewsItem records filtered by date or UTC datetime.
-    DE: Parst Google-News-RSS-XML in deduplizierte HistoricalNewsItem-Einträge mit Datums-/Zeitstempelfilter.
-    """
     if not xml_text or "<item>" not in xml_text:
         return []
     try:
@@ -252,8 +264,8 @@ class HistoricalNewsCache:
 
 class HistoricalNewsCollector:
     """
-    EN: Queries date-filtered Google News RSS endpoints across configured depth windows ('1h', '1d', '1mo', '1y').
-    DE: Fragt datumsgefilterte Google-News-RSS-Endpunkte für konfigurierte Tiefenfenster ('1h', '1d', '1mo', '1y') ab.
+    EN: Concurrently queries date-filtered Google News RSS endpoints across configured depth windows.
+    DE: Fragt datumsgefilterte Google-News-RSS-Endpunkte parallel über konfigurierte Tiefenfenster ab.
     """
 
     def __init__(
@@ -293,42 +305,48 @@ class HistoricalNewsCollector:
         window_days: int = 7,
         min_dt: Optional[datetime] = None,
         max_dt: Optional[datetime] = None,
+        max_workers: int = 5,
+        on_window_progress: Optional[Callable[[int, int], None]] = None,
     ) -> int:
         t_up = ticker.upper()
         is_de = t_up.endswith(".DE")
         windows = iter_date_windows(start_date, end_date, window_days=window_days)
-        headers = {"User-Agent": "Mozilla/5.0 (compatible; WirtschaftAnalyzer/0.3.6)"}
+        headers = {"User-Agent": "Mozilla/5.0 (compatible; WirtschaftAnalyzer/0.3.12)"}
         owns_client = self._external_client is None
         client = self._external_client or httpx.AsyncClient(timeout=self.timeout_seconds, headers=headers)
 
-        total_upserted = 0
-        try:
-            for w_start, w_end in windows:
-                url = self.build_google_news_window_url(
-                    query_term,
-                    window_start=w_start,
-                    window_end=w_end,
-                    is_german=is_de,
-                )
+        sem = asyncio.Semaphore(max(1, int(max_workers)))
+        total_wins = len(windows)
+        done_wins = [0]
+        total_upserted = [0]
+
+        async def _fetch_window(w_start: date, w_end: date) -> None:
+            url = self.build_google_news_window_url(
+                query_term, window_start=w_start, window_end=w_end, is_german=is_de
+            )
+            items: List[HistoricalNewsItem] = []
+            async with sem:
                 try:
                     resp = await client.get(url)
                     if resp.status_code == 200:
                         items = parse_google_news_rss_items(
-                            t_up,
-                            resp.text,
-                            min_date=w_start,
-                            max_date=w_end,
-                            min_dt=min_dt,
-                            max_dt=max_dt,
+                            t_up, resp.text, min_date=w_start, max_date=w_end, min_dt=min_dt, max_dt=max_dt
                         )
-                        total_upserted += self.cache.upsert_items(items)
                 except Exception:
-                    continue
+                    items = []
+            if items:
+                total_upserted[0] += self.cache.upsert_items(items)
+            done_wins[0] += 1
+            if on_window_progress is not None:
+                on_window_progress(done_wins[0], total_wins)
+
+        try:
+            await asyncio.gather(*(_fetch_window(ws, we) for ws, we in windows))
         finally:
             if owns_client:
                 await client.aclose()
 
-        return total_upserted
+        return total_upserted[0]
 
     async def collect_for_depth(
         self,
@@ -337,27 +355,35 @@ class HistoricalNewsCollector:
         depth_spec: Optional[str | int | Dict[str, Any] | HistoricalDepthSpec] = None,
         config_path: str | Path = "config/strategy_and_retrospective.json",
         reference_time: Optional[datetime] = None,
+        max_workers: Optional[int] = None,
+        on_progress: Optional[Callable[[int, int, str, int, int], None]] = None,
     ) -> Dict[str, int]:
-        """
-        EN: Collects historical headlines for `{ticker: query}` using configured depth ('1h', '1d', '1mo', '1y').
-        DE: Sammelt historische Schlagzeilen für `{ticker: query}` anhand der konfigurierten Tiefe ('1h', '1d', '1mo', '1y').
-        """
         win = load_historical_depth_config(
             config_path=config_path,
             depth_override=depth_spec,
             reference_time=reference_time,
         )
+        workers = _resolve_network_workers(config_path, max_workers)
         use_exact_dt = win.spec.unit == "hour"
         summary: Dict[str, int] = {}
-        for ticker, q_term in ticker_queries.items():
+        items_list = list(ticker_queries.items())
+        total_tickers = len(items_list)
+        for t_idx, (ticker, q_term) in enumerate(items_list, start=1):
+            t_up = ticker.upper()
             cnt = await self.collect_ticker_news_history(
-                ticker,
+                t_up,
                 query_term=q_term,
                 start_date=win.start_date,
                 end_date=win.end_date,
                 window_days=win.spec.news_window_days,
                 min_dt=win.start_dt if use_exact_dt else None,
                 max_dt=win.end_dt if use_exact_dt else None,
+                max_workers=workers,
+                on_window_progress=(
+                    (lambda w_i, w_tot, ti=t_idx, tk=t_up: on_progress(ti, total_tickers, tk, w_i, w_tot))
+                    if on_progress is not None
+                    else None
+                ),
             )
-            summary[ticker.upper()] = cnt
+            summary[t_up] = cnt
         return summary

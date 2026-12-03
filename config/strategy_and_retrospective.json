@@ -1,14 +1,20 @@
 {
   "_meta": {
     "file": "config/strategy_and_retrospective.json",
-    "version": "0.3.10",
-    "release_date": "2026-12-02",
+    "version": "0.3.12",
+    "release_date": "2026-12-03",
     "author": "Oleh Riabtsev (MasterUaKi)",
     "repository": "https://github.com/MasterUaKi/wirtschaft-analyzer"
   },
-  "version": "0.3.10",
-  "release_date": "2026-12-02",
+  "version": "0.3.12",
+  "release_date": "2026-12-03",
   "author": "Oleh Riabtsev (MasterUaKi)",
+  "execution": {
+    "worker_threads": 5,
+    "monitoring_threads": 1,
+    "use_process_pool": true,
+    "max_concurrent_network_requests": 5
+  },
   "forecasting": {
     "default_horizon_seconds": 86400,
     "enable_semantic_predictor": true,
@@ -50,6 +56,20 @@
     "recent_window_days": 4,
     "min_headlines_on_low_coverage_miss": 3
   },
+  "idea_lab": {
+    "min_calibrated_probability_grid": [0.60, 0.63, 0.66],
+    "min_buy_delta_pct_grid": [0.60, 0.80],
+    "min_matched_headlines_grid": [15, 25],
+    "symmetric_sell_delta": true,
+    "lock_candidate_thresholds": true,
+    "top_k_results": 5,
+    "ranking_weights": {
+      "test_roi_weight": 1.0,
+      "test_hit_rate_weight": 0.15,
+      "test_brier_penalty_weight": 10.0,
+      "min_test_actionable_signals": 1
+    }
+  },
   "retrospective": {
     "window_days": 30,
     "reports_subdir": "retrospectives"
@@ -68,8 +88,8 @@
     },
     "expensive_openai_model": {
       "model_name": "openai-o1-pro",
-      "input_per_1m_usd": 15.00,
-      "output_per_1m_usd": 60.00
+      "input_per_1m_usd": 150.00,
+      "output_per_1m_usd": 600.00
     }
   }
 }
