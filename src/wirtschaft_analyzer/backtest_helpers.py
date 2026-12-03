@@ -1,5 +1,5 @@
 # File: src/wirtschaft_analyzer/backtest_helpers.py
-# Version: 0.3.20 | Release Date: 2026-12-03
+# Version: 0.3.21 | Release Date: 2026-12-03
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
 # EN: Helper utilities for BitemporalBacktestEngine (SQLite WAL, SIGINT pause guard, graph ingestion, metrics).
@@ -126,15 +126,20 @@ def ingest_graph_observation(
     merged_attrs.update(attributes)
     first_seen = existing.first_seen if existing else valid_time
 
-    node = EntityNode(
-        canonical_id=canonical_id,
-        entity_type="market_entity",
-        canonical_name=title,
-        aliases=existing.aliases if existing else [],
-        attributes=merged_attrs,
-        first_seen=first_seen,
-        last_seen=valid_time,
-    )
+    node_fields = getattr(EntityNode, "model_fields", {})
+    node_kwargs: Dict[str, Any] = {
+        "canonical_id": canonical_id,
+        "entity_type": "market_entity",
+        "primary_title": title,
+        "aliases": existing.aliases if existing else [],
+        "attributes": merged_attrs,
+        "first_seen": first_seen,
+        "last_seen": valid_time,
+    }
+    if "canonical_name" in node_fields:
+        node_kwargs["canonical_name"] = title
+
+    node = EntityNode(**node_kwargs)
     graph.upsert_node(node)
     obs = EntityObservation(
         canonical_id=canonical_id,

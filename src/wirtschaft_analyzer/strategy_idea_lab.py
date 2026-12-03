@@ -1,5 +1,5 @@
 # File: src/wirtschaft_analyzer/strategy_idea_lab.py
-# Version: 0.3.19 | Release Date: 2026-12-03
+# Version: 0.3.21 | Release Date: 2026-12-03
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
 # EN: Zero-token StrategyIdeaLab with incremental per-strategy saving, Ctrl+C pause, and auto-resume.
@@ -47,7 +47,7 @@ __all__ = [
 ]
 
 
-def _evaluate_candidate_worker(task: Dict[str, Any]) -> Dict[str, Any]:
+async def _evaluate_candidate_async(task: Dict[str, Any]) -> Dict[str, Any]:
     cand_dict: Dict[str, Any] = task["candidate"]
     cand_id = str(cand_dict["idea_id"])
     weights = IdeaLabRankingWeights(**task["ranking_weights"])
@@ -91,11 +91,9 @@ def _evaluate_candidate_worker(task: Dict[str, Any]) -> Dict[str, Any]:
             checkpoint_interval_days=int(task.get("checkpoint_interval_days", 25)),
             resume_from_checkpoint=bool(task.get("resume_from_checkpoint", True)),
         )
-        bt_res = asyncio.run(
-            BitemporalBacktestEngine(
-                bt_cfg, progress=None, on_step_progress=_update_slot, pause_event=task.get("pause_event")
-            ).run(reference_time=ref_dt)
-        )
+        bt_res = await BitemporalBacktestEngine(
+            bt_cfg, progress=None, on_step_progress=_update_slot, pause_event=task.get("pause_event")
+        ).run(reference_time=ref_dt)
         if bt_res.get("status") == "paused":
             return {
                 "status": "paused",
@@ -124,6 +122,10 @@ def _evaluate_candidate_worker(task: Dict[str, Any]) -> Dict[str, Any]:
                 slot_queue.put(slot_name)
             except Exception:
                 pass
+
+
+def _evaluate_candidate_worker(task: Dict[str, Any]) -> Dict[str, Any]:
+    return asyncio.run(_evaluate_candidate_async(task))
 
 
 class StrategyIdeaLab:
@@ -225,7 +227,7 @@ class StrategyIdeaLab:
         if winner is not None:
             w_cand = winner["candidate"]
             payload = {
-                "version": "0.3.19",
+                "version": "0.3.21",
                 "generated_at": datetime.now(timezone.utc).isoformat(),
                 "source_idea_id": w_cand["idea_id"],
                 "composite_score": winner["composite_score"],
@@ -384,7 +386,7 @@ class StrategyIdeaLab:
                         if pause_guard.pause_requested:
                             paused_detected = True
                             break
-                        item = _evaluate_candidate_worker(task)
+                        item = await _evaluate_candidate_async(task)
                         if item.get("status") == "paused" or pause_guard.pause_requested:
                             paused_detected = True
                             break
@@ -416,7 +418,7 @@ class StrategyIdeaLab:
             self.progress.complete_stage(f"status={run_status}, winner={win_label}")
 
         return {
-            "status": run_status, "version": "0.3.19", "generated_at": datetime.now(timezone.utc).isoformat(),
+            "status": run_status, "version": "0.3.21", "generated_at": datetime.now(timezone.utc).isoformat(),
             "mode": "parallel_zero_token_idea_lab", "execution": asdict(exec_cfg),
             "total_tokens_spent": total_tokens_spent,
             "depth": {"raw_spec": win.spec.raw_spec, "unit": win.spec.unit, "value": win.spec.value, "bar_interval": win.spec.bar_interval},
