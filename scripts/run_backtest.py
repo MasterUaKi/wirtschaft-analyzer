@@ -1,9 +1,9 @@
 # File: scripts/run_backtest.py
-# Version: 0.3.6 | Release Date: 2026-12-02
+# Version: 0.3.14 | Release Date: 2026-12-03
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: CLI runner for historical Bitemporal Replay with --depth (1h, 1d, 1mo, 1y), Train/Test split, and reports.
-# DE: CLI-Runner für historisches Bitemporal Replay mit --depth (1h, 1d, 1mo, 1y), Train/Test-Split und Berichten.
+# EN: CLI runner for historical Bitemporal Replay with --depth (1h, 1d, 1mo, 1y), Train/Test split, and EN/DE UI.
+# DE: CLI-Runner für historisches Bitemporal Replay mit --depth (1h, 1d, 1mo, 1y), Train/Test-Split und EN/DE-UI.
 
 from __future__ import annotations
 
@@ -66,7 +66,7 @@ async def _run_backtest_cli(args: argparse.Namespace) -> Dict[str, Any]:
     progress = StageProgressTracker(
         stage_keys=["prices", "news", "replay", "reports"],
         timings_path=timings_path,
-        heartbeat_interval=2.0,
+        heartbeat_interval=0.4,
     )
 
     cfg = BacktestConfig(
@@ -114,11 +114,7 @@ def main() -> None:
     parser.add_argument("--strategy-config", default="config/strategy_and_retrospective.json", help="Strategy JSON.")
     parser.add_argument("--cache-dir", default="data/historical_cache", help="SQLite historical cache directory.")
     parser.add_argument("--data-dir", default="data/backtest_runs/latest", help="Backtest output & journal directory.")
-    parser.add_argument(
-        "--depth",
-        default="",
-        help="Historical lookback depth (e.g. '1h', '1d', '1mo', '1y', 'на час', 'на день', 'на месяц', 'на год').",
-    )
+    parser.add_argument("--depth", default="", help="Historical lookback depth ('1h', '1d', '1mo', '1y').")
     parser.add_argument("--start-date", default="", help="Optional explicit start date (YYYY-MM-DD).")
     parser.add_argument("--end-date", default="", help="Optional explicit end date (YYYY-MM-DD).")
     parser.add_argument("--train-ratio", type=float, default=0.70, help="Fraction of steps used for Train (default 0.70).")
@@ -128,11 +124,7 @@ def main() -> None:
     parser.add_argument("--offline-symbolic", action="store_true", help="Disable LLM calls for zero-token rapid testing.")
     parser.add_argument("--skip-fetch", action="store_true", help="Use only cached prices/news without network calls.")
     parser.add_argument("--force-refresh", action="store_true", help="Force refresh historical bars from network.")
-    parser.add_argument(
-        "--allow-test-evolution",
-        action="store_true",
-        help="Allow System 1 skill evolution during Test slice (frozen by default for strict out-of-sample check).",
-    )
+    parser.add_argument("--allow-test-evolution", action="store_true", help="Allow System 1 evolution in Test slice.")
     parser.add_argument("--current-model", default="", help="Override LLM model name (e.g. deepseek-reasoner).")
     args = parser.parse_args()
 

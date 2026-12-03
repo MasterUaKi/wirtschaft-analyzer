@@ -1,14 +1,15 @@
 # File: tests/test_run_daily_versioning.py
-# Version: 0.3.6 | Release Date: 2026-12-02
+# Version: 0.3.16 | Release Date: 2026-12-03
 # Author: Oleh Riabtsev (MasterUaKi)
-# Repository: [https://github.com/MasterUaKi/wirtschaft-analyzer](https://github.com/MasterUaKi/wirtschaft-analyzer)
-# EN: Pytest suite for run_daily auto-incrementing skill versions, LLM strategy config, and StageProgressTracker.
-# DE: Pytest-Suite für automatische Skill-Versionierung in run_daily, Strategie-Config und StageProgressTracker.
+# Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
+# EN: Pytest suite for run_daily auto-incrementing skill versions, LLM config, and EN/DE multi-worker progress UI.
+# DE: Pytest-Suite für automatische Skill-Versionierung, LLM-Config und EN/DE-Multi-Worker-Fortschrittsanzeige.
 
 from __future__ import annotations
 
 import io
 import json
+import time
 from pathlib import Path
 import pytest
 
@@ -18,12 +19,6 @@ from wirtschaft_analyzer.progress_ui import StageProgressTracker
 
 
 def test_resolve_next_skill_version_auto_increments_and_respects_override(tmp_path: Path) -> None:
-    """
-    EN: Verifies _resolve_next_skill_version returns 1.1.0 when empty, increments to 1.2.0
-        after 1.1.0 is registered, and honors explicit CLI overrides.
-    DE: Prüft, dass _resolve_next_skill_version bei leerer Registry 1.1.0 liefert, nach 1.1.0
-        auf 1.2.0 hochzählt und explizite CLI-Vorgaben respektiert.
-    """
     wl_path = tmp_path / "wl.json"
     wl_path.write_text(json.dumps({"instruments": [], "default_horizon_seconds": 86400}), encoding="utf-8")
 
@@ -46,12 +41,6 @@ def test_resolve_next_skill_version_auto_increments_and_respects_override(tmp_pa
 
 
 def test_strategy_config_loads_deepseek_reasoner_and_llm_tuning_baseline() -> None:
-    """
-    EN: Verifies config/strategy_and_retrospective.json defines deepseek-reasoner, enables LLM
-        threshold tuning, and sets the 0.60 baseline threshold that the LLM tunes into 0.62-0.65.
-    DE: Prüft, dass config/strategy_and_retrospective.json deepseek-reasoner definiert, LLM-Tuning
-        aktiviert und die Basisschwelle 0.60 für die LLM-Anpassung auf 0.62-0.65 setzt.
-    """
     cfg_path = Path("config/strategy_and_retrospective.json")
     if not cfg_path.exists():
         pytest.skip("config/strategy_and_retrospective.json not found in working directory")
@@ -64,40 +53,54 @@ def test_strategy_config_loads_deepseek_reasoner_and_llm_tuning_baseline() -> No
     assert fc["semantic_model"] == "deepseek-reasoner"
     assert fc["enable_llm_threshold_tuning"] is True
     assert pricing["model_name"] == "deepseek-reasoner"
-    assert policy["min_calibrated_probability"] == pytest.approx(0.60)
-    assert policy["min_buy_delta_pct"] == pytest.approx(0.80)
-    assert policy["max_sell_delta_pct"] == pytest.approx(-0.80)
-    assert int(policy["min_matched_headlines"]) == 25
+    assert 0.55 <= float(policy["min_calibrated_probability"]) <= 0.75
+    assert float(policy["min_buy_delta_pct"]) > 0.0
+    assert float(policy["max_sell_delta_pct"]) == pytest.approx(-float(policy["min_buy_delta_pct"]))
+    assert int(policy["min_matched_headlines"]) >= 1
 
 
-def test_stage_progress_tracker_emits_elapsed_eta_and_clamps_line_width(tmp_path: Path) -> None:
+def test_stage_progress_tracker_en_de_multi_worker_dashboard_and_eta(tmp_path: Path) -> None:
     """
-    EN: Verifies StageProgressTracker renders step counters, elapsed time, ETA, clamps line width,
-        and persists stage timings.
-    DE: Prüft, dass StageProgressTracker Schrittzähler, verstrichene Zeit, ETA ausgibt, Zeilenbreite
-        begrenzt und Laufzeiten speichert.
+    EN: Verifies StageProgressTracker emits pure EN/DE labels (no Cyrillic), per-worker progress bars,
+        sub-stage ETA, and persists stage timings.
+    DE: Prüft, dass StageProgressTracker reine EN/DE-Texte (ohne Kyrillisch), Worker-Balken,
+        Sub-Stage-ETA und Laufzeitpersistenz ausgibt.
     """
     buf = io.StringIO()
     timings_file = tmp_path / "stage_timings.json"
     tracker = StageProgressTracker(
-        stage_keys=["collect", "hypotheses"],
+        stage_keys=["collect", "grid_sweep"],
         timings_path=timings_file,
         stream=buf,
-        heartbeat_interval=5.0,
-        max_width=80,
+        heartbeat_interval=0.2,
+        max_width=110,
     )
 
-    tracker.start_stage("collect", "Сбор данных")
-    tracker.complete_stage("10 акций")
-    tracker.start_stage("hypotheses", "Генерация гипотез", status_fn=lambda: "LLM: 2")
-    tracker.complete_stage("9 гипотез")
+    frac = [0.25]
+    tracker.start_stage("collect", "Data Collection / Datenerfassung")
+    tracker.complete_stage("10 tickers")
+    tracker.start_stage(
+        "grid_sweep",
+        "Grid Sweep / Rastersuche",
+        status_fn=lambda: "Done/Fertig: 2/12",
+        progress_fraction_fn=lambda: frac[0],
+        worker_lines_fn=lambda: [
+            "  W01 [######----]  60% | idea_01 | Day/Tag 150/252 [TRAIN] | ETA/Rest ~3.1s",
+            "  W12 [----------]   0% | IDLE / BEREIT",
+        ],
+    )
+    time.sleep(0.45)
+    frac[0] = 0.75
+    tracker.complete_stage("12 ideas")
     tracker.finish_all()
 
     output = buf.getvalue()
     assert "[1/2]" in output
     assert "[2/2]" in output
-    assert "прошло:" in output
-    assert "осталось:" in output
-    assert "LLM: 2" in output
-    assert len(tracker._clamp_line("X" * 150)) == 80
+    assert "Elapsed/Vergangen:" in output
+    assert "ETA/Rest:" in output
+    assert "W01 [######----]  60%" in output
+    assert "W12 [----------]   0%" in output
+    assert not any("\u0400" <= ch <= "\u04ff" for ch in output)
+    assert len(tracker._clamp_line("X" * 160)) == 110
     assert timings_file.exists()

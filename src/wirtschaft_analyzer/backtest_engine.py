@@ -1,14 +1,15 @@
 # File: src/wirtschaft_analyzer/backtest_engine.py
-# Version: 0.3.12 | Release Date: 2026-12-03
+# Version: 0.3.14 | Release Date: 2026-12-03
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Look-ahead-free Bitemporal Replay backtesting engine with deduplicated graph ingestion and economics.
-# DE: Look-Ahead-freie Bitemporal-Replay-Backtest-Engine mit deduplizierter Graph-Erfassung und Ökonomie.
+# EN: Look-ahead-free Bitemporal Replay backtesting engine with EN/DE live progress and SQLite WAL mode.
+# DE: Look-Ahead-freie Bitemporal-Replay-Backtest-Engine mit EN/DE-Live-Fortschritt und SQLite-WAL-Modus.
 
 from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -33,6 +34,21 @@ from wirtschaft_analyzer.token_tracker import (
     TokenEconomicsTracker,
     load_token_pricing_config,
 )
+
+
+def _enable_sqlite_wal_mode(data_dir: Path) -> None:
+    """
+    EN: Enables SQLite WAL journal mode and NORMAL sync on backtest databases to reduce SSD stalls.
+    DE: Aktiviert SQLite-WAL-Modus und NORMAL-Sync für Backtest-Datenbanken zur Reduzierung von SSD-Wartezeiten.
+    """
+    for db_file in data_dir.glob("*.db"):
+        try:
+            conn = sqlite3.connect(str(db_file))
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.close()
+        except Exception:
+            continue
 
 
 @dataclass
@@ -224,12 +240,12 @@ class BitemporalBacktestEngine:
         token_db_path = data_dir / "token_ledger.db"
 
         try:
-            px_status = ["проверка"]
+            px_status = ["check / Pruefung"]
             px_frac = [0.0]
             if self.progress:
                 self.progress.start_stage(
                     "prices",
-                    f"Исторические котировки ({win.spec.raw_spec})",
+                    f"Historical Quotes / Historische Kurse ({win.spec.raw_spec})",
                     status_fn=lambda: px_status[0],
                     progress_fraction_fn=lambda: px_frac[0],
                 )
@@ -249,14 +265,14 @@ class BitemporalBacktestEngine:
                     ),
                 )
             if self.progress:
-                self.progress.complete_stage(f"тикеров: {len(tickers)}")
+                self.progress.complete_stage(f"tickers/Aktien={len(tickers)}")
 
-            nw_status = ["проверка"]
+            nw_status = ["check / Pruefung"]
             nw_frac = [0.0]
             if self.progress:
                 self.progress.start_stage(
                     "news",
-                    f"Исторические новости ({win.spec.raw_spec})",
+                    f"Historical News / Historische Nachrichten ({win.spec.raw_spec})",
                     status_fn=lambda: nw_status[0],
                     progress_fraction_fn=lambda: nw_frac[0],
                 )
@@ -270,12 +286,12 @@ class BitemporalBacktestEngine:
                     reference_time=reference_time,
                     max_workers=net_workers,
                     on_progress=lambda ti, ttot, tk, wi, wtot: (
-                        nw_status.__setitem__(0, f"{ti}/{ttot} ({tk}) окно {wi}/{wtot}"),
+                        nw_status.__setitem__(0, f"{ti}/{ttot} ({tk}) win/Fenster {wi}/{wtot}"),
                         nw_frac.__setitem__(0, ((ti - 1) + (wi / max(1, wtot))) / max(1, ttot)),
                     ),
                 )
             if self.progress:
-                self.progress.complete_stage(f"новых заголовков: {sum(news_fetched.values())}")
+                self.progress.complete_stage(f"new_headlines/Schlagzeilen={sum(news_fetched.values())}")
 
             steps = price_cache.list_trading_dates(tickers, start_date=start_bound, end_date=end_bound)
             if not steps:
@@ -294,6 +310,7 @@ class BitemporalBacktestEngine:
                 enable_semantic_predictor=not self.config.offline_symbolic,
                 strategy_config_path=self.config.strategy_config_path,
             )
+            _enable_sqlite_wal_mode(data_dir)
             canonical_map = bind_pipeline_tickers(pipe, tickers)
             prev_close: Dict[str, float] = {}
             ingested_hashes: Set[str] = set()
@@ -305,8 +322,8 @@ class BitemporalBacktestEngine:
             if self.progress:
                 self.progress.start_stage(
                     "replay",
-                    f"Битемпоральный реплей ({total_steps} шагов: Train {len(train_steps)} / Test {len(test_steps)})",
-                    status_fn=lambda: f"шаг {current_step_label[0]}",
+                    f"Bitemporal Replay ({total_steps} steps/Tage: Train {len(train_steps)} / Test {len(test_steps)})",
+                    status_fn=lambda: f"Day/Tag {current_step_label[0]}",
                     progress_fraction_fn=lambda: step_frac[0],
                 )
 
@@ -385,7 +402,7 @@ class BitemporalBacktestEngine:
             finally:
                 if self.progress:
                     self.progress.complete_stage(
-                        f"шагов: {total_steps}, эволюций навыка: {len(evolution_history)}"
+                        f"steps/Tage={total_steps}, skill_evolutions={len(evolution_history)}"
                     )
                 all_rows = pipe.journal.list_decisions_with_outcomes()
                 active_skill = pipe.skill_registry.get_active("sys1_market_signal_skill")
@@ -393,7 +410,7 @@ class BitemporalBacktestEngine:
                 pipe.close()
 
             if self.progress:
-                self.progress.start_stage("reports", "Расчёт Train/Test метрик, капитала и токенов")
+                self.progress.start_stage("reports", "Train/Test Metrics, Capital & Token Report / Auswertung")
 
             train_rows = [r for r in all_rows if datetime.fromisoformat(str(r["decided_at"])) < split_dt]
             test_rows = [r for r in all_rows if datetime.fromisoformat(str(r["decided_at"])) >= split_dt]
@@ -439,10 +456,10 @@ class BitemporalBacktestEngine:
             )
 
             if self.progress:
-                self.progress.complete_stage("метрики готовы")
+                self.progress.complete_stage("done / fertig")
 
             return {
-                "version": "0.3.12",
+                "version": "0.3.14",
                 "generated_at": datetime.now(timezone.utc).isoformat(),
                 "mode": "offline_symbolic" if self.config.offline_symbolic else f"hybrid_llm ({cur_model})",
                 "depth": {

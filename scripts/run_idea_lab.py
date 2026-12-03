@@ -1,9 +1,9 @@
 # File: scripts/run_idea_lab.py
-# Version: 0.3.12 | Release Date: 2026-12-03
+# Version: 0.3.14 | Release Date: 2026-12-03
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: CLI runner for parallel zero-token StrategyIdeaLab threshold grid search and Out-of-Sample reports.
-# DE: CLI-Runner für parallele tokenfreie StrategyIdeaLab-Schwellenwertsuche und Out-of-Sample-Berichte.
+# EN: CLI runner for parallel zero-token StrategyIdeaLab with live EN/DE worker dashboard and reports.
+# DE: CLI-Runner für paralleles tokenfreies StrategyIdeaLab mit EN/DE-Live-Dashboard und Berichten.
 
 from __future__ import annotations
 
@@ -98,7 +98,7 @@ async def _run_idea_lab_cli(args: argparse.Namespace) -> Dict[str, Any]:
     progress = StageProgressTracker(
         stage_keys=["cache_prep", "grid_sweep", "ranking"],
         timings_path=timings_path,
-        heartbeat_interval=0.5,
+        heartbeat_interval=0.4,
     )
 
     lab = StrategyIdeaLab(
@@ -148,11 +148,7 @@ def main() -> None:
     parser.add_argument("--strategy-config", default="config/strategy_and_retrospective.json", help="Strategy JSON.")
     parser.add_argument("--cache-dir", default="data/historical_cache", help="SQLite historical cache directory.")
     parser.add_argument("--data-dir", default="data/idea_lab_runs/latest", help="Idea Lab output directory.")
-    parser.add_argument(
-        "--depth",
-        default="",
-        help="Historical lookback depth (e.g. '1h', '1d', '1mo', '1y', 'на час', 'на день', 'на месяц', 'на год').",
-    )
+    parser.add_argument("--depth", default="", help="Historical lookback depth ('1h', '1d', '1mo', '1y').")
     parser.add_argument("--start-date", default="", help="Optional explicit start date (YYYY-MM-DD).")
     parser.add_argument("--end-date", default="", help="Optional explicit end date (YYYY-MM-DD).")
     parser.add_argument("--train-ratio", type=float, default=0.70, help="Fraction of steps used for Train (default 0.70).")
@@ -161,16 +157,8 @@ def main() -> None:
     parser.add_argument("--position-weight", type=float, default=None, help="Override per-signal position weight.")
     parser.add_argument("--horizon-seconds", type=int, default=None, help="Override forecast horizon in seconds.")
     parser.add_argument("--max-candidates", type=int, default=None, help="Optional cap on number of grid candidates.")
-    parser.add_argument(
-        "--fetch-first",
-        action="store_true",
-        help="Refresh historical cache once before running the zero-token grid sweep.",
-    )
-    parser.add_argument(
-        "--apply-best-to-config",
-        action="store_true",
-        help="Write the winning candidate's signal_policy thresholds back to --strategy-config.",
-    )
+    parser.add_argument("--fetch-first", action="store_true", help="Refresh historical cache once before grid sweep.")
+    parser.add_argument("--apply-best-to-config", action="store_true", help="Write winning thresholds to --strategy-config.")
     args = parser.parse_args()
 
     res = asyncio.run(_run_idea_lab_cli(args))
