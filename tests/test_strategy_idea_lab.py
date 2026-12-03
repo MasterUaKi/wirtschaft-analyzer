@@ -1,5 +1,5 @@
 # File: tests/test_strategy_idea_lab.py
-# Version: 0.3.12 | Release Date: 2026-12-03
+# Version: 0.3.16 | Release Date: 2026-12-03
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
 # EN: Offline pytest suite verifying parallel StrategyIdeaLab execution config, grid ranking, and CLI reports.
@@ -21,6 +21,7 @@ from wirtschaft_analyzer.strategy_idea_lab import (
     build_candidate_grid,
     load_execution_config,
     load_idea_lab_config,
+    make_worker_slot_names,
 )
 
 
@@ -78,13 +79,16 @@ def _seed_idea_lab_caches(cache_dir: Path) -> None:
 
 def test_load_execution_and_idea_lab_config() -> None:
     """
-    EN: Verifies `execution` (worker_threads=5, monitoring_threads=1) and `idea_lab` grid load from strategy JSON.
-    DE: Prüft, dass `execution` (worker_threads=5, monitoring_threads=1) und `idea_lab` aus der JSON geladen werden.
+    EN: Verifies `execution` worker settings (matching JSON config) and `idea_lab` grid load properly.
+    DE: Prüft, dass `execution`-Worker-Einstellungen und `idea_lab`-Suchraster korrekt geladen werden.
     """
     cfg_path = Path("config/strategy_and_retrospective.json")
     if cfg_path.exists():
+        raw_json = json.loads(cfg_path.read_text(encoding="utf-8"))
+        expected_workers = int(raw_json.get("execution", {}).get("worker_threads", 5))
         exec_cfg = load_execution_config(config_path=cfg_path)
-        assert exec_cfg.worker_threads == 5
+        assert exec_cfg.worker_threads == expected_workers
+        assert 1 <= exec_cfg.worker_threads <= 32
         assert exec_cfg.monitoring_threads == 1
         assert exec_cfg.use_process_pool is True
 
@@ -96,8 +100,9 @@ def test_load_execution_and_idea_lab_config() -> None:
             * len(lab_cfg.min_matched_headlines_grid)
         )
 
-    overridden = load_execution_config(raw_config={"execution": {"worker_threads": 5}}, worker_override=3)
-    assert overridden.worker_threads == 3
+    assert make_worker_slot_names(12) == [f"W{i:02d}" for i in range(1, 13)]
+    overridden = load_execution_config(raw_config={"execution": {"worker_threads": 12}}, worker_override=4)
+    assert overridden.worker_threads == 4
 
 
 @pytest.mark.asyncio
@@ -210,4 +215,4 @@ async def test_run_idea_lab_cli_writes_markdown_and_json_leaderboard(tmp_path: P
     assert json_path.exists()
     md_text = md_path.read_text(encoding="utf-8")
     assert "Out-of-Sample Leaderboard" in md_text
-    assert "5` CPU worker threads" not in md_text  # overridden to 2 via --workers 2
+    assert "`2` CPU worker threads" in md_text

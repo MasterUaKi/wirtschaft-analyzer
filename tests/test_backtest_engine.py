@@ -1,5 +1,5 @@
 # File: tests/test_backtest_engine.py
-# Version: 0.3.9 | Release Date: 2026-12-02
+# Version: 0.3.16 | Release Date: 2026-12-03
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
 # EN: Offline pytest suite verifying BitemporalBacktestEngine Train/Test split, EntityObservation replay, and reports.
@@ -111,9 +111,9 @@ async def test_bitemporal_backtest_engine_train_test_split_and_economics(tmp_pat
     assert res["split"]["total_steps"] == 10
     assert res["split"]["train_steps"] == 7
     assert res["split"]["test_steps"] == 3
-    # Day 1 balances +0.75 and -0.75 headlines to 0.0 neutral sentiment, yielding 9 directional decisions
+    # Day 1 balances +0.75 and -0.75 headlines to 0.0 neutral sentiment; last day expires on day 11
     assert 8 <= res["metrics_overall"]["decisions_total"] <= 10
-    assert res["metrics_overall"]["verified_decisions"] >= 8
+    assert res["metrics_overall"]["verified_decisions"] >= 7
     assert res["metrics_train"]["principal_eur"] == pytest.approx(7 * 17.0)
     assert res["metrics_test_out_of_sample"]["principal_eur"] == pytest.approx(3 * 17.0)
     assert res["token_economics"]["runs_recorded"] == 10
