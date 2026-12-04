@@ -1,16 +1,16 @@
 {
   "_meta": {
     "file": "config/strategy_and_retrospective.json",
-    "version": "0.3.19",
-    "release_date": "2026-12-03",
+    "version": "0.3.26",
+    "release_date": "2026-12-04",
     "author": "Oleh Riabtsev (MasterUaKi)",
     "repository": "https://github.com/MasterUaKi/wirtschaft-analyzer"
   },
-  "version": "0.3.19",
-  "release_date": "2026-12-03",
+  "version": "0.3.26",
+  "release_date": "2026-12-04",
   "author": "Oleh Riabtsev (MasterUaKi)",
   "execution": {
-    "worker_threads": 1,
+    "worker_threads": 2,
     "monitoring_threads": 1,
     "use_process_pool": true,
     "in_memory_workers": true,
@@ -42,10 +42,10 @@
     "cache_fallback_endpoints": true
   },
   "signal_policy": {
-    "min_calibrated_probability": 0.60,
-    "min_buy_delta_pct": 0.80,
-    "max_sell_delta_pct": -0.80,
-    "min_matched_headlines": 25,
+    "min_calibrated_probability": 0.55,
+    "min_buy_delta_pct": 0.35,
+    "max_sell_delta_pct": -0.35,
+    "min_matched_headlines": 6,
     "allow_fallback_assisted_signals": true,
     "hold_on_stale_data": true,
     "hold_on_low_headline_count": true
@@ -60,9 +60,9 @@
     "min_headlines_on_low_coverage_miss": 3
   },
   "idea_lab": {
-    "min_calibrated_probability_grid": [0.60, 0.63, 0.66],
-    "min_buy_delta_pct_grid": [0.60, 0.80],
-    "min_matched_headlines_grid": [15, 25],
+    "min_calibrated_probability_grid": [0.52, 0.55, 0.58],
+    "min_buy_delta_pct_grid": [0.20, 0.35, 0.50],
+    "min_matched_headlines_grid": [3, 6, 10],
     "symmetric_sell_delta": true,
     "lock_candidate_thresholds": true,
     "top_k_results": 5,

@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/strategy_idea_lab.py
-# Version: 0.3.21 | Release Date: 2026-12-03
+# Version: 0.3.25 | Release Date: 2026-12-04
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Zero-token StrategyIdeaLab with incremental per-strategy saving, Ctrl+C pause, and auto-resume.
-# DE: Tokenfreies StrategyIdeaLab mit schrittweiser Speicherung pro Strategie, Ctrl+C-Pause und Auto-Resume.
+# EN: Zero-token StrategyIdeaLab with locked threshold evaluation (no skill recompilation), pause, and resume.
+# DE: Tokenfreies StrategyIdeaLab mit fixierter Schwellenwertpruefung (ohne Skill-Neukompilierung), Pause & Resume.
 
 from __future__ import annotations
 
@@ -87,6 +87,7 @@ async def _evaluate_candidate_async(task: Dict[str, Any]) -> Dict[str, Any]:
             train_ratio=float(task["train_ratio"]), daily_contribution_eur=task.get("daily_contribution_eur"),
             max_position_weight=task.get("max_position_weight"), horizon_seconds=task.get("horizon_seconds"),
             offline_symbolic=True, skip_fetch=True, freeze_evolution_in_test=True,
+            freeze_evolution_always=bool(task.get("freeze_evolution_always", True)),
             in_memory=bool(task.get("in_memory", True)),
             checkpoint_interval_days=int(task.get("checkpoint_interval_days", 25)),
             resume_from_checkpoint=bool(task.get("resume_from_checkpoint", True)),
@@ -109,6 +110,7 @@ async def _evaluate_candidate_async(task: Dict[str, Any]) -> Dict[str, Any]:
             "status": "completed", "candidate": cand_dict, "composite_score": comp_score,
             "train_metrics": tr_m, "test_metrics": te_m, "overall_metrics": ov_m,
             "final_skill_version": bt_res["skill_evolution"]["final_active_skill_version"],
+            "evolutions_count": bt_res["skill_evolution"]["evolutions_count"],
             "tokens_spent": spent_tok,
         }
     finally:
@@ -227,7 +229,7 @@ class StrategyIdeaLab:
         if winner is not None:
             w_cand = winner["candidate"]
             payload = {
-                "version": "0.3.21",
+                "version": "0.3.25",
                 "generated_at": datetime.now(timezone.utc).isoformat(),
                 "source_idea_id": w_cand["idea_id"],
                 "composite_score": winner["composite_score"],
@@ -257,7 +259,7 @@ class StrategyIdeaLab:
             config_path=self.strategy_config_path, raw_config=base_raw, worker_override=self.worker_threads_override
         )
 
-        candidates = build_candidate_grid(lab_cfg, base_sell_delta_pct=float(base_pol.get("max_sell_delta_pct", -0.80)))
+        candidates = build_candidate_grid(lab_cfg, base_sell_delta_pct=float(base_pol.get("max_sell_delta_pct", -0.35)))
         if max_candidates is not None and int(max_candidates) > 0:
             candidates = candidates[: int(max_candidates)]
 
@@ -343,7 +345,9 @@ class StrategyIdeaLab:
                     "max_position_weight": self.max_position_weight, "horizon_seconds": self.horizon_seconds,
                     "reference_time_iso": reference_time.isoformat() if reference_time is not None else None,
                     "in_memory": exec_cfg.in_memory_workers, "checkpoint_interval_days": exec_cfg.checkpoint_interval_days,
-                    "resume_from_checkpoint": resume_active, "shared_workers": shared_workers,
+                    "resume_from_checkpoint": resume_active,
+                    "freeze_evolution_always": bool(lab_cfg.lock_candidate_thresholds),
+                    "shared_workers": shared_workers,
                     "slot_queue": slot_queue if use_mp else None, "fixed_slot": None if use_mp else slot_names[0],
                     "pause_event": pause_event,
                 }
@@ -418,7 +422,7 @@ class StrategyIdeaLab:
             self.progress.complete_stage(f"status={run_status}, winner={win_label}")
 
         return {
-            "status": run_status, "version": "0.3.21", "generated_at": datetime.now(timezone.utc).isoformat(),
+            "status": run_status, "version": "0.3.25", "generated_at": datetime.now(timezone.utc).isoformat(),
             "mode": "parallel_zero_token_idea_lab", "execution": asdict(exec_cfg),
             "total_tokens_spent": total_tokens_spent,
             "depth": {"raw_spec": win.spec.raw_spec, "unit": win.spec.unit, "value": win.spec.value, "bar_interval": win.spec.bar_interval},

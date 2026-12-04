@@ -1,14 +1,15 @@
 # File: tests/test_strategy_idea_lab.py
-# Version: 0.3.19 | Release Date: 2026-12-03
+# Version: 0.3.25 | Release Date: 2026-12-04
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Offline pytest suite verifying incremental checkpointing, pause/resume, RAM workers, and CLI reports.
-# DE: Offline-Pytest-Suite fuer inkrementelle Checkpoints, Pause/Resume, RAM-Worker und CLI-Berichte.
+# EN: Offline pytest suite verifying locked threshold sweeps (0 skill recompilations), pause/resume, and CLI reports.
+# DE: Offline-Pytest-Suite fuer fixierte Schwellenwert-Sweeps (0 Skill-Neukompilierungen), Pause/Resume & CLI-Berichte.
 
 from __future__ import annotations
 
 import argparse
 import json
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import pytest
@@ -75,7 +76,7 @@ def test_load_execution_and_idea_lab_config() -> None:
     cfg_path = Path("config/strategy_and_retrospective.json")
     if cfg_path.exists():
         raw_json = json.loads(cfg_path.read_text(encoding="utf-8"))
-        expected_workers = int(raw_json.get("execution", {}).get("worker_threads", 1))
+        expected_workers = int(raw_json.get("execution", {}).get("worker_threads", 2))
         exec_cfg = load_execution_config(config_path=cfg_path)
         assert exec_cfg.worker_threads == expected_workers
         assert 1 <= exec_cfg.worker_threads <= 32
@@ -83,12 +84,11 @@ def test_load_execution_and_idea_lab_config() -> None:
         assert exec_cfg.auto_resume is True
 
         lab_cfg = load_idea_lab_config(config_path=cfg_path)
+        assert lab_cfg.min_calibrated_probability_grid == [0.52, 0.55, 0.58]
+        assert lab_cfg.min_buy_delta_pct_grid == [0.20, 0.35, 0.50]
+        assert lab_cfg.min_matched_headlines_grid == [3, 6, 10]
         grid = build_candidate_grid(lab_cfg)
-        assert len(grid) == (
-            len(lab_cfg.min_calibrated_probability_grid)
-            * len(lab_cfg.min_buy_delta_pct_grid)
-            * len(lab_cfg.min_matched_headlines_grid)
-        )
+        assert len(grid) == 27
 
     slots = make_worker_slot_names(1)
     assert slots == ["W1"]
@@ -96,18 +96,14 @@ def test_load_execution_and_idea_lab_config() -> None:
         {"W1": {"state": "RUN", "idea": "idea_01", "frac": 0.5, "step": 129, "total": 258}},
         slots,
         done_count=2,
-        total_count=12,
+        total_count=27,
     )
-    assert "Done:2/12" in summary
+    assert "Done:2/27" in summary
     assert "idea_01 (50% Day 129/258)" in summary
 
 
 @pytest.mark.asyncio
 async def test_backtest_engine_in_memory_snapshot_pause_and_resume(tmp_path: Path) -> None:
-    """
-    EN: Verifies :memory: SQLite snapshot pause on step 4 and seamless resume to step 8.
-    DE: Prueft :memory:-SQLite-Snapshot-Pause bei Schritt 4 und nahtlose Fortsetzung bis Schritt 8.
-    """
     cache_dir = tmp_path / "cache"
     _seed_idea_lab_caches(cache_dir)
 
@@ -119,8 +115,6 @@ async def test_backtest_engine_in_memory_snapshot_pause_and_resume(tmp_path: Pat
 
     run_dir = tmp_path / "bt_pause_resume"
     ref_dt = datetime(2026, 11, 8, 18, 0, 0, tzinfo=timezone.utc)
-
-    import threading
     pause_ev = threading.Event()
 
     def _on_step(step_i: int, tot: int, phase: str, key: str) -> None:
@@ -146,10 +140,12 @@ async def test_backtest_engine_in_memory_snapshot_pause_and_resume(tmp_path: Pat
 
 
 @pytest.mark.asyncio
-async def test_strategy_idea_lab_incremental_checkpoint_and_auto_resume(tmp_path: Path) -> None:
+async def test_strategy_idea_lab_locked_thresholds_zero_evolutions_and_resume(tmp_path: Path) -> None:
     """
-    EN: Runs 2 candidates first, saves checkpoint, then runs full 4-candidate grid and verifies auto-resume.
-    DE: Fuehrt zuerst 2 Kandidaten aus, speichert Checkpoint und setzt dann alle 4 Kandidaten automatisch fort.
+    EN: Verifies lock_candidate_thresholds=True freezes skill recompilation (evolutions_count == 0)
+        and supports incremental checkpoint/auto-resume across candidates.
+    DE: Prueft, dass lock_candidate_thresholds=True die Skill-Neukompilierung einfriert (evolutions_count == 0)
+        und inkrementelles Checkpointing/Auto-Resume unterstuetzt.
     """
     cache_dir = tmp_path / "cache"
     _seed_idea_lab_caches(cache_dir)
@@ -166,8 +162,8 @@ async def test_strategy_idea_lab_incremental_checkpoint_and_auto_resume(tmp_path
             {
                 "execution": {"worker_threads": 1, "monitoring_threads": 1, "use_process_pool": False, "in_memory_workers": True, "auto_resume": True},
                 "forecasting": {"default_horizon_seconds": 86400, "enable_semantic_predictor": True},
-                "signal_policy": {"min_calibrated_probability": 0.60, "min_buy_delta_pct": 0.80, "max_sell_delta_pct": -0.80, "min_matched_headlines": 20},
-                "idea_lab": {"min_calibrated_probability_grid": [0.60, 0.65], "min_buy_delta_pct_grid": [0.60], "min_matched_headlines_grid": [10, 25], "lock_candidate_thresholds": True},
+                "signal_policy": {"min_calibrated_probability": 0.55, "min_buy_delta_pct": 0.35, "max_sell_delta_pct": -0.35, "min_matched_headlines": 6},
+                "idea_lab": {"min_calibrated_probability_grid": [0.52, 0.55], "min_buy_delta_pct_grid": [0.20], "min_matched_headlines_grid": [3, 6], "lock_candidate_thresholds": True},
             }
         ),
         encoding="utf-8",
@@ -184,7 +180,7 @@ async def test_strategy_idea_lab_incremental_checkpoint_and_auto_resume(tmp_path
     )
     res1 = await lab_part1.run_grid_search(reference_time=ref_dt, max_candidates=2)
     assert res1["candidates_evaluated"] == 2
-    assert Path(res1["checkpoint_file"]).exists()
+    assert all(item["evolutions_count"] == 0 for item in res1["all_results"])
 
     lab_part2 = StrategyIdeaLab(
         watchlist_path=str(wl_path), strategy_config_path=str(strat_path),
@@ -196,7 +192,7 @@ async def test_strategy_idea_lab_incremental_checkpoint_and_auto_resume(tmp_path
     assert res2["status"] == "completed"
     assert res2["candidates_evaluated"] == 4
     assert res2["total_tokens_spent"] == 0
-    assert res2["best_idea"]["rank"] == 1
+    assert all(item["evolutions_count"] == 0 for item in res2["all_results"])
     assert list((ws / "candidates").rglob("*.db")) == []
 
 

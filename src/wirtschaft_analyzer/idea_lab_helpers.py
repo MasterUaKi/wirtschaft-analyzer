@@ -1,5 +1,5 @@
 # File: src/wirtschaft_analyzer/idea_lab_helpers.py
-# Version: 0.3.19 | Release Date: 2026-12-03
+# Version: 0.3.25 | Release Date: 2026-12-04
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
 # EN: Config loaders, candidate grid builders, scoring, and checkpoint persistence for StrategyIdeaLab.
@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 
 @dataclass(frozen=True)
 class ExecutionConfig:
-    worker_threads: int = 1
+    worker_threads: int = 2
     monitoring_threads: int = 1
     use_process_pool: bool = True
     in_memory_workers: bool = True
@@ -72,7 +72,7 @@ def load_execution_config(
                 source_raw = {}
 
     sec = source_raw.get("execution") if isinstance(source_raw, dict) and isinstance(source_raw.get("execution"), dict) else {}
-    workers = int(worker_override) if worker_override is not None else int(sec.get("worker_threads", 1))
+    workers = int(worker_override) if worker_override is not None else int(sec.get("worker_threads", 2))
     workers = max(1, min(32, workers))
     mon = max(1, int(sec.get("monitoring_threads", 1)))
     net_req = max(1, int(sec.get("max_concurrent_network_requests", 5)))
@@ -107,9 +107,9 @@ def load_idea_lab_config(
     sec = source_raw.get("idea_lab") if isinstance(source_raw, dict) and isinstance(source_raw.get("idea_lab"), dict) else {}
     w_sec = sec.get("ranking_weights") if isinstance(sec.get("ranking_weights"), dict) else {}
 
-    prob_grid = [round(float(x), 4) for x in (sec.get("min_calibrated_probability_grid") or [0.60, 0.63, 0.66])]
-    delta_grid = [round(float(x), 4) for x in (sec.get("min_buy_delta_pct_grid") or [0.60, 0.80])]
-    hl_grid = [max(0, int(x)) for x in (sec.get("min_matched_headlines_grid") or [15, 25])]
+    prob_grid = [round(float(x), 4) for x in (sec.get("min_calibrated_probability_grid") or [0.52, 0.55, 0.58])]
+    delta_grid = [round(float(x), 4) for x in (sec.get("min_buy_delta_pct_grid") or [0.20, 0.35, 0.50])]
+    hl_grid = [max(0, int(x)) for x in (sec.get("min_matched_headlines_grid") or [3, 6, 10])]
 
     weights = IdeaLabRankingWeights(
         test_roi_weight=float(w_sec.get("test_roi_weight", 1.0)),
@@ -128,7 +128,7 @@ def load_idea_lab_config(
     )
 
 
-def build_candidate_grid(lab_cfg: IdeaLabConfig, *, base_sell_delta_pct: float = -0.80) -> List[StrategyIdeaCandidate]:
+def build_candidate_grid(lab_cfg: IdeaLabConfig, *, base_sell_delta_pct: float = -0.35) -> List[StrategyIdeaCandidate]:
     candidates: List[StrategyIdeaCandidate] = []
     combos = itertools.product(
         lab_cfg.min_calibrated_probability_grid,
@@ -232,7 +232,7 @@ def save_idea_lab_checkpoint(
 ) -> None:
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "version": "0.3.19",
+        "version": "0.3.25",
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "status": status,
         "run_signature": run_signature,

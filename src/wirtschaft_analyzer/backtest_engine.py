@@ -1,5 +1,5 @@
 # File: src/wirtschaft_analyzer/backtest_engine.py
-# Version: 0.3.19 | Release Date: 2026-12-03
+# Version: 0.3.25 | Release Date: 2026-12-04
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
 # EN: Look-ahead-free Bitemporal Replay backtesting engine with periodic & Ctrl+C checkpoint/resume.
@@ -55,6 +55,7 @@ class BacktestConfig:
     skip_fetch: bool = False
     force_refresh: bool = False
     freeze_evolution_in_test: bool = True
+    freeze_evolution_always: bool = False
     current_model_override: Optional[str] = None
     max_workers: Optional[int] = None
     in_memory: bool = False
@@ -307,7 +308,9 @@ class BitemporalBacktestEngine:
                         price_cache=price_cache, news_cache=news_cache, prev_close_by_ticker=prev_close,
                         ingested_news_hashes=ingested_hashes, lookback_days=lookback_days, lookback_seconds=lookback_sec,
                     )
-                    evolve_allowed = not (is_test_phase and self.config.freeze_evolution_in_test)
+                    evolve_allowed = (not self.config.freeze_evolution_always) and (
+                        not (is_test_phase and self.config.freeze_evolution_in_test)
+                    )
                     with DeepSeekUsageInterceptor() as hook:
                         rec_res = pipe.reconcile_and_evolve(
                             reference_time=step_dt, next_skill_version=semver_next(pipe), evolve_on_mismatch=evolve_allowed
@@ -385,7 +388,7 @@ class BitemporalBacktestEngine:
                 self.progress.complete_stage("done")
 
             return {
-                "status": "completed", "version": "0.3.19", "generated_at": datetime.now(timezone.utc).isoformat(),
+                "status": "completed", "version": "0.3.25", "generated_at": datetime.now(timezone.utc).isoformat(),
                 "mode": "offline_symbolic" if self.config.offline_symbolic else f"hybrid_llm ({cur_model})",
                 "depth": {"raw_spec": win.spec.raw_spec, "unit": win.spec.unit, "value": win.spec.value, "bar_interval": win.spec.bar_interval, "window_start": start_bound, "window_end": end_bound},
                 "split": {"train_ratio": round(clamped_ratio, 4), "total_steps": len(steps), "train_steps": len(train_steps), "test_steps": len(test_steps), "split_boundary_utc": split_dt.isoformat(), "freeze_evolution_in_test": self.config.freeze_evolution_in_test},
