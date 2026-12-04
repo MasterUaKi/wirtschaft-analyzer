@@ -1,9 +1,9 @@
 # File: tests/test_strategy_idea_lab.py
-# Version: 0.3.25 | Release Date: 2026-12-04
+# Version: 0.3.34 | Release Date: 2026-12-04
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Offline pytest suite verifying locked threshold sweeps (0 skill recompilations), pause/resume, and CLI reports.
-# DE: Offline-Pytest-Suite fuer fixierte Schwellenwert-Sweeps (0 Skill-Neukompilierungen), Pause/Resume & CLI-Berichte.
+# EN: Offline pytest suite verifying news_count propagation into BUY/SELL signals, locked thresholds, and pause/resume.
+# DE: Offline-Pytest-Suite fuer news_count-Uebergabe an BUY/SELL-Signale, fixierte Schwellenwerte & Pause/Resume.
 
 from __future__ import annotations
 
@@ -12,12 +12,19 @@ import json
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 import pytest
 
+from pycognition.skill_evolution import SkillEvolutionEngine
+from pycognition.skill_versioning import VersionedSkillRegistry
+from pycognition.temporal.graph import TemporalEventGraph
+from pycognition.verification import CalibrationReport
 from scripts.run_idea_lab import _run_idea_lab_cli
 from wirtschaft_analyzer.backtest_engine import BacktestConfig, BitemporalBacktestEngine
 from wirtschaft_analyzer.historical_news import HistoricalNewsCache, HistoricalNewsItem, make_headline_hash
 from wirtschaft_analyzer.historical_prices import HistoricalPriceBar, HistoricalPriceCache
+from wirtschaft_analyzer.journal import DecisionJournalStore
+from wirtschaft_analyzer.reconciliation_engine import SkillReconciliationManager
 from wirtschaft_analyzer.strategy_idea_lab import (
     StrategyIdeaLab,
     build_candidate_grid,
@@ -26,6 +33,7 @@ from wirtschaft_analyzer.strategy_idea_lab import (
     load_idea_lab_config,
     make_worker_slot_names,
 )
+from wirtschaft_analyzer.strategy_signals import StrategySignalEngine, load_strategy_config
 
 
 def _seed_idea_lab_caches(cache_dir: Path) -> None:
@@ -70,6 +78,45 @@ def _seed_idea_lab_caches(cache_dir: Path) -> None:
     n_cache.upsert_items(news)
     p_cache.close()
     n_cache.close()
+
+
+def test_reconciler_extracts_news_count_and_avg_sentiment_from_symbolic_metadata(tmp_path: Path) -> None:
+    graph = TemporalEventGraph(":memory:")
+    journal = DecisionJournalStore(":memory:")
+    reg = VersionedSkillRegistry(tmp_path / "skills")
+    evo = SkillEvolutionEngine(registry=reg, default_skill_id="sys1_market_signal_skill")
+    cfg = load_strategy_config("config/strategy_and_retrospective.json")
+    mgr = SkillReconciliationManager(
+        graph=graph,
+        journal=journal,
+        skill_registry=reg,
+        skill_evolution=evo,
+        signal_engine=StrategySignalEngine(config=cfg),
+        canonical_to_ticker={"asset:MSFT.US": "MSFT.US"},
+    )
+    hyp = SimpleNamespace(
+        hypothesis_id="hyp_test_news_cnt",
+        target_canonical_id="asset:MSFT.US",
+        baseline_value=555.8,
+        direction="UP",
+        predicted_delta_pct=0.42,
+        probability=0.63,
+        source="neuro_symbolic",
+        metadata={"avg_sentiment": 0.3158, "news_count": 38, "track": "SYSTEM_1_SYMBOLIC"},
+    )
+    report = CalibrationReport(sample_count=0, brier_score=0.25, bias_offset=0.0)
+    mgr.log_hypothesis_decision(
+        hyp=hyp,  # type: ignore[arg-type]
+        raw_prob=0.63,
+        report=report,
+        horizon_seconds=86400,
+        decided_at=datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone.utc),
+    )
+    rows = journal.list_decisions_with_outcomes()
+    assert len(rows) == 1
+    assert rows[0]["matched_headlines_count"] == 38
+    assert rows[0]["avg_sentiment_score"] == pytest.approx(0.3158)
+    assert rows[0]["action_signal"] == "BUY"
 
 
 def test_load_execution_and_idea_lab_config() -> None:
@@ -141,12 +188,6 @@ async def test_backtest_engine_in_memory_snapshot_pause_and_resume(tmp_path: Pat
 
 @pytest.mark.asyncio
 async def test_strategy_idea_lab_locked_thresholds_zero_evolutions_and_resume(tmp_path: Path) -> None:
-    """
-    EN: Verifies lock_candidate_thresholds=True freezes skill recompilation (evolutions_count == 0)
-        and supports incremental checkpoint/auto-resume across candidates.
-    DE: Prueft, dass lock_candidate_thresholds=True die Skill-Neukompilierung einfriert (evolutions_count == 0)
-        und inkrementelles Checkpointing/Auto-Resume unterstuetzt.
-    """
     cache_dir = tmp_path / "cache"
     _seed_idea_lab_caches(cache_dir)
 

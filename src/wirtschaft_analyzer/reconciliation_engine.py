@@ -1,5 +1,5 @@
 # File: src/wirtschaft_analyzer/reconciliation_engine.py
-# Version: 0.3.6 | Release Date: 2026-12-02
+# Version: 0.3.34 | Release Date: 2026-12-04
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
 # EN: System 1 skill execution, rollback, decision journaling, and inter-run reconciliation with overconfidence adaptation.
@@ -217,8 +217,23 @@ class SkillReconciliationManager:
         delta_pct = float(getattr(hyp, "predicted_delta_pct", 0.0) or 0.0)
         cal_prob = float(getattr(hyp, "probability", raw_prob) or raw_prob)
         bias_applied = float(getattr(report, "bias_offset", 0.0) or 0.0)
-        matched_hl = int(meta.get("target_matched_headlines") or meta.get("matched_headlines") or 0)
-        avg_sent = meta.get("avg_sentiment_score")
+        ev_list = getattr(hyp, "evidence", None) or []
+        ev_news_cnt = sum(
+            1
+            for ev in ev_list
+            if str(getattr(ev, "canonical_id", "") or "").startswith("news:")
+            or "news" in str(getattr(ev, "source_id", "") or "").lower()
+        )
+        matched_hl = int(
+            meta.get("target_matched_headlines")
+            or meta.get("matched_headlines")
+            or meta.get("news_count")
+            or meta.get("headlines_count")
+            or ev_news_cnt
+            or 0
+        )
+        raw_sent = meta.get("avg_sentiment_score") if meta.get("avg_sentiment_score") is not None else meta.get("avg_sentiment")
+        avg_sent = float(raw_sent) if raw_sent is not None else None
         fb_flags = self.fallback_used_by_ticker.get(ticker, {})
         used_fb = bool(fb_flags.get("quote", False)) or bool(fb_flags.get("news_rss", False))
 
@@ -230,7 +245,7 @@ class SkillReconciliationManager:
             used_fallback=used_fb,
             stale_data=False,
             ticker=ticker,
-            avg_sentiment_score=float(avg_sent) if avg_sent is not None else None,
+            avg_sentiment_score=avg_sent,
         )
         skill_meta = (
             {"skill_id": active_skill.skill_id, "skill_version": active_skill.version, "sha256": active_skill.sha256}
@@ -258,7 +273,7 @@ class SkillReconciliationManager:
             signal_reason=sig_eval.reason,
             calibration_bias_applied=bias_applied,
             matched_headlines_count=matched_hl,
-            avg_sentiment_score=float(avg_sent) if avg_sent is not None else None,
+            avg_sentiment_score=avg_sent,
             used_fallback_quote=bool(fb_flags.get("quote", False)),
             used_fallback_news=bool(fb_flags.get("news_rss", False)),
             evidence_snapshot={
