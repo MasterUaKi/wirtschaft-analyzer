@@ -1,12 +1,12 @@
 {
   "_meta": {
     "file": "config/strategy_and_retrospective.json",
-    "version": "0.3.34",
+    "version": "0.3.35",
     "release_date": "2026-12-04",
     "author": "Oleh Riabtsev (MasterUaKi)",
     "repository": "https://github.com/MasterUaKi/wirtschaft-analyzer"
   },
-  "version": "0.3.34",
+  "version": "0.3.35",
   "release_date": "2026-12-04",
   "author": "Oleh Riabtsev (MasterUaKi)",
   "execution": {

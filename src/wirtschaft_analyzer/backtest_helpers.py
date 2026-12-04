@@ -1,5 +1,5 @@
 # File: src/wirtschaft_analyzer/backtest_helpers.py
-# Version: 0.3.24 | Release Date: 2026-12-03
+# Version: 0.3.35 | Release Date: 2026-12-04
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
 # EN: Helper utilities for BitemporalBacktestEngine (SQLite WAL, SIGINT pause guard, graph ingestion, metrics).
@@ -188,8 +188,14 @@ def summarize_journal_slice(
     step_days: int,
 ) -> Dict[str, Any]:
     verified = [r for r in rows if r.get("verified_at") is not None]
-    actionable = [r for r in verified if str(r.get("signal_action") or "").upper() in {"BUY", "SELL"}]
-    correct = [r for r in verified if r.get("direction_correct") is True]
+    actionable = [
+        r for r in verified
+        if str(r.get("action_signal") or r.get("signal_action") or "").upper() in {"BUY", "SELL"}
+    ]
+    correct = [
+        r for r in verified
+        if r.get("direction_correct") is not None and int(r["direction_correct"]) == 1
+    ]
     briers = [float(r["brier_score"]) for r in verified if r.get("brier_score") is not None]
 
     principal = float(daily_contribution_eur) * float(max(1, step_days))
@@ -199,7 +205,7 @@ def summarize_journal_slice(
 
     for r in actionable:
         tkr = str(r.get("ticker") or "UNKNOWN")
-        act = str(r.get("signal_action") or "HOLD").upper()
+        act = str(r.get("action_signal") or r.get("signal_action") or "HOLD").upper()
         actual_delta = float(r.get("actual_delta_pct") or 0.0)
         signed_ret = actual_delta if act == "BUY" else -actual_delta
         raw_return_sum += signed_ret

@@ -1,9 +1,9 @@
 # File: tests/test_strategy_idea_lab.py
-# Version: 0.3.34 | Release Date: 2026-12-04
+# Version: 0.3.35 | Release Date: 2026-12-04
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Offline pytest suite verifying news_count propagation into BUY/SELL signals, locked thresholds, and pause/resume.
-# DE: Offline-Pytest-Suite fuer news_count-Uebergabe an BUY/SELL-Signale, fixierte Schwellenwerte & Pause/Resume.
+# EN: Offline pytest suite verifying news_count propagation, summarize_journal_slice action_signal/hit_rate, and IdeaLab.
+# DE: Offline-Pytest-Suite fuer news_count-Uebergabe, summarize_journal_slice action_signal/hit_rate und IdeaLab.
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from pycognition.temporal.graph import TemporalEventGraph
 from pycognition.verification import CalibrationReport
 from scripts.run_idea_lab import _run_idea_lab_cli
 from wirtschaft_analyzer.backtest_engine import BacktestConfig, BitemporalBacktestEngine
+from wirtschaft_analyzer.backtest_helpers import summarize_journal_slice
 from wirtschaft_analyzer.historical_news import HistoricalNewsCache, HistoricalNewsItem, make_headline_hash
 from wirtschaft_analyzer.historical_prices import HistoricalPriceBar, HistoricalPriceCache
 from wirtschaft_analyzer.journal import DecisionJournalStore
@@ -117,6 +118,45 @@ def test_reconciler_extracts_news_count_and_avg_sentiment_from_symbolic_metadata
     assert rows[0]["matched_headlines_count"] == 38
     assert rows[0]["avg_sentiment_score"] == pytest.approx(0.3158)
     assert rows[0]["action_signal"] == "BUY"
+
+
+def test_summarize_journal_slice_counts_action_signal_and_sqlite_bool() -> None:
+    rows = [
+        {
+            "ticker": "MSFT.US",
+            "verified_at": "2026-12-04T10:00:00+00:00",
+            "action_signal": "BUY",
+            "direction_correct": 1,
+            "actual_delta_pct": 2.0,
+            "brier_score": 0.16,
+        },
+        {
+            "ticker": "NVDA.US",
+            "verified_at": "2026-12-04T10:00:00+00:00",
+            "action_signal": "SELL",
+            "direction_correct": 1,
+            "actual_delta_pct": -1.5,
+            "brier_score": 0.20,
+        },
+        {
+            "ticker": "SAP.DE",
+            "verified_at": "2026-12-04T10:00:00+00:00",
+            "action_signal": "HOLD",
+            "direction_correct": 0,
+            "actual_delta_pct": 0.5,
+            "brier_score": 0.30,
+        },
+    ]
+    summary = summarize_journal_slice(
+        rows,
+        daily_contribution_eur=17.0,
+        max_position_weight=0.10,
+        step_days=10,
+    )
+    assert summary["actionable_signals"] == 2
+    assert summary["hit_rate_pct"] == pytest.approx(66.67)
+    assert summary["roi_pct"] > 0.0
+    assert summary["strategy_pnl_eur"] > 0.0
 
 
 def test_load_execution_and_idea_lab_config() -> None:
