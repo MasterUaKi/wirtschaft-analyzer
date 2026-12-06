@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/progress_ui.py
-# Version: 0.3.14 | Release Date: 2026-12-03
+# Version: 0.3.17 | Release Date: 2026-12-03
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Thread-based live multi-worker terminal dashboard (EN/DE) with per-worker bars, elapsed timer, and ETA.
-# DE: Thread-basiertes Multi-Worker-Terminal-Dashboard (EN/DE) mit Worker-Balken, Laufzeit und ETA.
+# EN: Thread-based single-line in-place terminal progress bar (EN/DE) with zero scrolling and real-rate ETA.
+# DE: Thread-basierte einzeilige In-Place-Fortschrittsanzeige (EN/DE) ohne Scrollen und mit Echtzeit-ETA.
 
 from __future__ import annotations
 
@@ -53,10 +53,10 @@ def render_progress_bar(fraction: float, width: int = 12) -> str:
 
 class StageProgressTracker:
     """
-    EN: Runs an independent daemon thread refreshing a single-line or multi-worker live console block
-        every 0.4s in English/German with spinner, per-worker percentages, and real-rate ETA.
-    DE: Startet einen Daemon-Thread, der alle 0.4s einen ein- oder mehrzeiligen Konsolenblock auf
-        Englisch/Deutsch mit Spinner, Worker-Prozenten und Echtzeit-ETA aktualisiert.
+    EN: Runs an independent daemon thread that overwrites a single terminal line in place via `\\r`
+        every 0.4s without emitting newlines or ANSI cursor escapes, preventing console scrolling.
+    DE: Startet einen Daemon-Thread, der eine einzelne Terminalzeile per `\\r` alle 0.4s ueberschreibt,
+        ohne Zeilenumbrueche oder ANSI-Sequenzen auszugeben.
     """
 
     def __init__(
@@ -83,26 +83,25 @@ class StageProgressTracker:
         self._current_label: str = ""
         self._status_fn: Optional[Callable[[], str]] = None
         self._progress_fraction_fn: Optional[Callable[[], float]] = None
-        self._worker_lines_fn: Optional[Callable[[], List[str]]] = None
 
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._spinner_idx: int = 0
         self._is_tty: bool = bool(getattr(self.stream, "isatty", lambda: False)())
-        self._rendered_lines_count: int = 0
+        self._last_line_len: int = 0
 
     def _terminal_cols(self) -> int:
         if self.max_width is not None:
             return max(40, int(self.max_width))
         try:
-            cols = shutil.get_terminal_size(fallback=(118, 24)).columns
-            return max(60, int(cols) - 2)
+            cols = shutil.get_terminal_size(fallback=(120, 30)).columns
+            return max(55, int(cols) - 3)
         except Exception:
-            return 116
+            return 117
 
-    def _clamp_line(self, text: str) -> str:
-        limit = self._terminal_cols()
+    def _clamp_line(self, text: str, cols: Optional[int] = None) -> str:
+        limit = cols if cols is not None else self._terminal_cols()
         if len(text) <= limit:
             return text
         return text[: max(10, limit - 3)] + "..."
@@ -177,27 +176,23 @@ class StageProgressTracker:
         in_stage = min(cur_est * 0.92, stage_elapsed)
         return min(0.99, (completed_est + in_stage) / total_est)
 
-    def _emit_frame_locked(self, lines: List[str], *, final: bool = False) -> None:
-        if not lines:
-            return
+    def _emit_line_locked(self, text: str, *, final: bool = False) -> None:
+        cols = self._terminal_cols()
+        clamped = self._clamp_line(text, cols=cols)
         if self._is_tty:
-            if self._rendered_lines_count > 1:
-                self.stream.write(f"\x1b[{self._rendered_lines_count - 1}A")
-            self.stream.write("\r\x1b[J")
-            clamped = [self._clamp_line(ln) for ln in lines]
-            body = "\n".join(clamped)
+            pad_width = min(cols, max(len(clamped), self._last_line_len))
+            padded = clamped.ljust(pad_width)
             if final:
-                self.stream.write(f"{body}\n")
-                self._rendered_lines_count = 0
+                self._last_line_len = 0
+                self.stream.write(f"\r{padded}\n")
             else:
-                self.stream.write(body)
-                self._rendered_lines_count = len(clamped)
+                self._last_line_len = len(clamped)
+                self.stream.write(f"\r{padded}")
         else:
-            for ln in lines:
-                self.stream.write(f"{ln}\n")
+            self.stream.write(f"{clamped}\n")
         self.stream.flush()
 
-    def _build_live_lines(self) -> List[str]:
+    def _build_live_line(self) -> str:
         elapsed = time.monotonic() - self._run_started_at
         eta = self.estimate_remaining_seconds()
         bar = render_progress_bar(self.overall_fraction())
@@ -215,26 +210,17 @@ class StageProgressTracker:
             except Exception:
                 pass
 
-        header = (
+        return (
             f"{spin} [{step_num}/{total_steps}] {bar} {self._current_label}{extra} | "
-            f"Elapsed/Vergangen: {format_duration(elapsed)} | ETA/Rest: ~{format_duration(eta)}"
+            f"Elapsed: {format_duration(elapsed)} | ETA ~{format_duration(eta)}"
         )
-        lines = [header]
-        if self._worker_lines_fn is not None:
-            try:
-                w_lines = self._worker_lines_fn()
-                if w_lines:
-                    lines.extend(w_lines)
-            except Exception:
-                pass
-        return lines
 
     def _thread_loop(self) -> None:
         while not self._stop_event.wait(self.heartbeat_interval):
             with self._lock:
                 if self._stop_event.is_set() or not self._current_key:
                     continue
-                self._emit_frame_locked(self._build_live_lines(), final=False)
+                self._emit_line_locked(self._build_live_line(), final=False)
 
     def start_stage(
         self,
@@ -251,11 +237,10 @@ class StageProgressTracker:
             self._current_label = label
             self._status_fn = status_fn
             self._progress_fraction_fn = progress_fraction_fn
-            self._worker_lines_fn = worker_lines_fn
             self._stage_started_at = time.monotonic()
             if stage_key in self.stage_keys:
                 self._current_idx = self.stage_keys.index(stage_key)
-            self._emit_frame_locked(self._build_live_lines(), final=False)
+            self._emit_line_locked(self._build_live_line(), final=False)
 
         self._stop_event.clear()
         self._thread = threading.Thread(target=self._thread_loop, name="progress-ui-monitor", daemon=True)
@@ -281,12 +266,11 @@ class StageProgressTracker:
             suffix = f" ({summary})" if summary else ""
             done_line = (
                 f"[{step_num}/{total_steps}] {bar} OK: {self._current_label}{suffix} | "
-                f"{format_duration(stage_dur)} (total/gesamt: {format_duration(total_elapsed)})"
+                f"{format_duration(stage_dur)} (total: {format_duration(total_elapsed)})"
             )
-            self._emit_frame_locked([done_line], final=True)
+            self._emit_line_locked(done_line, final=True)
             self._current_key = ""
             self._progress_fraction_fn = None
-            self._worker_lines_fn = None
 
     def finish_all(self) -> None:
         self.stop_heartbeat()

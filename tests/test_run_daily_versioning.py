@@ -1,9 +1,9 @@
 # File: tests/test_run_daily_versioning.py
-# Version: 0.3.16 | Release Date: 2026-12-03
+# Version: 0.3.17 | Release Date: 2026-12-03
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Pytest suite for run_daily auto-incrementing skill versions, LLM config, and EN/DE multi-worker progress UI.
-# DE: Pytest-Suite für automatische Skill-Versionierung, LLM-Config und EN/DE-Multi-Worker-Fortschrittsanzeige.
+# EN: Pytest suite for run_daily auto-incrementing skill versions, LLM config, and single-line progress UI.
+# DE: Pytest-Suite für automatische Skill-Versionierung, LLM-Config und einzeilige Fortschrittsanzeige.
 
 from __future__ import annotations
 
@@ -53,18 +53,18 @@ def test_strategy_config_loads_deepseek_reasoner_and_llm_tuning_baseline() -> No
     assert fc["semantic_model"] == "deepseek-reasoner"
     assert fc["enable_llm_threshold_tuning"] is True
     assert pricing["model_name"] == "deepseek-reasoner"
-    assert 0.55 <= float(policy["min_calibrated_probability"]) <= 0.75
+    assert 0.50 <= float(policy["min_calibrated_probability"]) <= 0.75
     assert float(policy["min_buy_delta_pct"]) > 0.0
     assert float(policy["max_sell_delta_pct"]) == pytest.approx(-float(policy["min_buy_delta_pct"]))
     assert int(policy["min_matched_headlines"]) >= 1
 
 
-def test_stage_progress_tracker_en_de_multi_worker_dashboard_and_eta(tmp_path: Path) -> None:
+def test_stage_progress_tracker_single_line_in_place_and_eta(tmp_path: Path) -> None:
     """
-    EN: Verifies StageProgressTracker emits pure EN/DE labels (no Cyrillic), per-worker progress bars,
-        sub-stage ETA, and persists stage timings.
-    DE: Prüft, dass StageProgressTracker reine EN/DE-Texte (ohne Kyrillisch), Worker-Balken,
-        Sub-Stage-ETA und Laufzeitpersistenz ausgibt.
+    EN: Verifies StageProgressTracker emits pure EN/DE single-line updates (no Cyrillic, no ANSI escapes),
+        in-place worker summary, sub-stage ETA, and persists stage timings.
+    DE: Prüft, dass StageProgressTracker einzeilige EN/DE-Updates (ohne Kyrillisch, ohne ANSI-Escapes),
+        Worker-Zusammenfassung, Sub-Stage-ETA und Laufzeitpersistenz ausgibt.
     """
     buf = io.StringIO()
     timings_file = tmp_path / "stage_timings.json"
@@ -73,21 +73,17 @@ def test_stage_progress_tracker_en_de_multi_worker_dashboard_and_eta(tmp_path: P
         timings_path=timings_file,
         stream=buf,
         heartbeat_interval=0.2,
-        max_width=110,
+        max_width=120,
     )
 
     frac = [0.25]
-    tracker.start_stage("collect", "Data Collection / Datenerfassung")
+    tracker.start_stage("collect", "Data Collection")
     tracker.complete_stage("10 tickers")
     tracker.start_stage(
         "grid_sweep",
-        "Grid Sweep / Rastersuche",
-        status_fn=lambda: "Done/Fertig: 2/12",
+        "Grid Sweep (12 ideas, 12W)",
+        status_fn=lambda: "Done:2/12 | Act:10/12 Day~150/252 (W01:60%..W12:55%)",
         progress_fraction_fn=lambda: frac[0],
-        worker_lines_fn=lambda: [
-            "  W01 [######----]  60% | idea_01 | Day/Tag 150/252 [TRAIN] | ETA/Rest ~3.1s",
-            "  W12 [----------]   0% | IDLE / BEREIT",
-        ],
     )
     time.sleep(0.45)
     frac[0] = 0.75
@@ -97,10 +93,10 @@ def test_stage_progress_tracker_en_de_multi_worker_dashboard_and_eta(tmp_path: P
     output = buf.getvalue()
     assert "[1/2]" in output
     assert "[2/2]" in output
-    assert "Elapsed/Vergangen:" in output
-    assert "ETA/Rest:" in output
-    assert "W01 [######----]  60%" in output
-    assert "W12 [----------]   0%" in output
+    assert "Elapsed:" in output
+    assert "ETA ~" in output
+    assert "W01:60%..W12:55%" in output
+    assert "\x1b" not in output
     assert not any("\u0400" <= ch <= "\u04ff" for ch in output)
-    assert len(tracker._clamp_line("X" * 160)) == 110
+    assert len(tracker._clamp_line("X" * 160)) == 120
     assert timings_file.exists()

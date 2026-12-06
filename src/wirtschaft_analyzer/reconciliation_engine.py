@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/reconciliation_engine.py
-# Version: 0.3.34 | Release Date: 2026-12-04
+# Version: 0.5.0 | Release Date: 2026-12-05
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: System 1 skill execution, rollback, decision journaling, and inter-run reconciliation with overconfidence adaptation.
-# DE: System-1-Skill-Ausführung, Rollback, Entscheidungsjournal und Abgleich mit Überkonfidenz-Anpassung.
+# EN: System 1 skill execution, rollback, decision journaling, and inter-run reconciliation with weekend/freeze guards.
+# DE: System-1-Skill-Ausführung, Rollback, Entscheidungsjournal und Abgleich mit Wochenend-/Freeze-Schutz.
 
 from __future__ import annotations
 
@@ -60,6 +60,25 @@ class SkillReconciliationManager:
         self.last_signals: Dict[str, Dict[str, Any]] = {}
         self.last_evolution_outcome: Optional[EvolutionSynthesisOutcome] = None
 
+    def _is_skill_evolution_frozen(self) -> bool:
+        raw_cfg = self.signal_engine.config.raw if isinstance(self.signal_engine.config.raw, dict) else {}
+        if "freeze_skill_evolution" in raw_cfg:
+            return bool(raw_cfg.get("freeze_skill_evolution"))
+        for section_key in ("forecasting", "threshold_adaptation"):
+            sec = raw_cfg.get(section_key)
+            if isinstance(sec, dict) and "freeze_skill_evolution" in sec:
+                return bool(sec.get("freeze_skill_evolution"))
+        return False
+
+    def _is_zero_price_change_skipped(self) -> bool:
+        raw_cfg = self.signal_engine.config.raw if isinstance(self.signal_engine.config.raw, dict) else {}
+        if "skip_reconcile_on_zero_delta" in raw_cfg:
+            return bool(raw_cfg.get("skip_reconcile_on_zero_delta"))
+        forecast_sec = raw_cfg.get("forecasting")
+        if isinstance(forecast_sec, dict) and "skip_reconcile_on_zero_delta" in forecast_sec:
+            return bool(forecast_sec.get("skip_reconcile_on_zero_delta"))
+        return True
+
     def register_system1_skill(
         self,
         *,
@@ -95,10 +114,6 @@ class SkillReconciliationManager:
         return self.skill_registry.rollback(sid, target_version=target_version, reason=reason)
 
     def current_ticker_news_stats(self, ticker: str) -> Tuple[int, Optional[float]]:
-        """
-        EN: Computes current matched headline count and average sentiment score for `ticker` from graph nodes.
-        DE: Berechnet aktuelle Trefferzahl und mittleres Sentiment für `ticker` aus den Graphenknoten.
-        """
         t_upper = str(ticker or "").upper()
         base_sym = t_upper.split(".")[0] if "." in t_upper else t_upper
         scores: List[float] = []
@@ -132,12 +147,6 @@ class SkillReconciliationManager:
         avg_sentiment_score: Optional[float] = None,
         skill_id: Optional[str] = None,
     ) -> Tuple[SignalEvaluation, Optional[SkillVersionRecord]]:
-        """
-        EN: Evaluates BUY/SELL/HOLD using the active versioned System 1 skill when available,
-            falling back safely to StrategySignalEngine on missing or failing skills.
-        DE: Bewertet BUY/SELL/HOLD über den aktiven versionierten System-1-Skill mit sicherem
-            Fallback auf StrategySignalEngine bei fehlendem oder fehlerhaftem Skill.
-        """
         sid = skill_id or self.default_skill_id
         base_eval = self.signal_engine.evaluate(
             direction=direction,
@@ -367,17 +376,31 @@ class SkillReconciliationManager:
         activate_if_improved: bool = True,
         rollback_on_regression: bool = True,
         skill_id: Optional[str] = None,
+        freeze_skill_evolution: Optional[bool] = None,
+        skip_zero_price_change: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """
         EN: Reconciles prior decisions against current prices and news sentiment,
-            records verified outcomes, and evolves a System 1 skill on discrepancies.
-        DE: Gleicht frühere Entscheidungen mit aktuellen Kursen und News-Sentiment ab,
-            protokolliert Ergebnisse und entwickelt bei Abweichungen einen System-1-Skill weiter.
+            skipping closed-market zero-delta quotes and honoring freeze_skill_evolution.
+        DE: Gleicht frühere Entscheidungen mit aktuellen Kursen ab, überspringt unveränderte
+            Wochenend-/Feiertagskurse und respektiert freeze_skill_evolution.
         """
         now = _parse_dt(reference_time) or datetime.now(timezone.utc)
         rows = self.journal.list_decisions_with_outcomes()
         mismatches: List[MismatchObservation] = []
         reconciled_count = 0
+        skipped_unchanged_count = 0
+
+        skip_zero = (
+            self._is_zero_price_change_skipped()
+            if skip_zero_price_change is None
+            else bool(skip_zero_price_change)
+        )
+        is_frozen = (
+            self._is_skill_evolution_frozen()
+            if freeze_skill_evolution is None
+            else bool(freeze_skill_evolution)
+        )
 
         for row in rows:
             ticker = str(row.get("ticker") or "")
@@ -404,6 +427,10 @@ class SkillReconciliationManager:
             used_fb = bool(row.get("used_fallback_quote")) or bool(row.get("used_fallback_news"))
 
             if curr_px is not None and base_px > 0:
+                if skip_zero and abs(curr_px - base_px) <= 1e-9:
+                    skipped_unchanged_count += 1
+                    continue
+
                 actual_delta = ((curr_px - base_px) / base_px) * 100.0
                 if actual_delta > 0.15:
                     actual_dir = "UP"
@@ -459,7 +486,7 @@ class SkillReconciliationManager:
                     )
 
         evolution_outcome: Optional[EvolutionSynthesisOutcome] = None
-        if evolve_on_mismatch and mismatches:
+        if evolve_on_mismatch and mismatches and not is_frozen:
             evolution_outcome = self._evolve_with_overconfidence_guard(
                 mismatches=mismatches,
                 next_skill_version=next_skill_version,
@@ -472,7 +499,9 @@ class SkillReconciliationManager:
 
         return {
             "reconciled_count": reconciled_count,
+            "skipped_unchanged_count": skipped_unchanged_count,
             "mismatch_count": len(mismatches),
             "mismatches": [m.model_dump() for m in mismatches],
+            "evolution_frozen": is_frozen,
             "evolution": evolution_outcome.model_dump() if evolution_outcome is not None else None,
         }

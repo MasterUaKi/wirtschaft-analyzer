@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/pipeline.py
-# Version: 0.3.19 | Release Date: 2026-12-03
+# Version: 0.5.0 | Release Date: 2026-12-05
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Closed-loop market pipeline with :memory: SQLite mode, RAM news index, and snapshot pause/resume.
-# DE: Geschlossene Markt-Pipeline mit :memory:-SQLite-Modus, RAM-News-Index und Snapshot-Pause/Fortsetzung.
+# EN: Closed-loop market pipeline with :memory: SQLite mode, RAM news index, weekend guard, and snapshot pause/resume.
+# DE: Geschlossene Markt-Pipeline mit :memory:-SQLite-Modus, RAM-News-Index, Wochenendschutz und Snapshot-Pause/Fortsetzung.
 
 from __future__ import annotations
 

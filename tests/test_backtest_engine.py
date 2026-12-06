@@ -1,5 +1,5 @@
 # File: tests/test_backtest_engine.py
-# Version: 0.3.16 | Release Date: 2026-12-03
+# Version: 0.3.17 | Release Date: 2026-12-03
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
 # EN: Offline pytest suite verifying BitemporalBacktestEngine Train/Test split, EntityObservation replay, and reports.
@@ -111,7 +111,6 @@ async def test_bitemporal_backtest_engine_train_test_split_and_economics(tmp_pat
     assert res["split"]["total_steps"] == 10
     assert res["split"]["train_steps"] == 7
     assert res["split"]["test_steps"] == 3
-    # Day 1 balances +0.75 and -0.75 headlines to 0.0 neutral sentiment; last day expires on day 11
     assert 8 <= res["metrics_overall"]["decisions_total"] <= 10
     assert res["metrics_overall"]["verified_decisions"] >= 7
     assert res["metrics_train"]["principal_eur"] == pytest.approx(7 * 17.0)
@@ -122,10 +121,6 @@ async def test_bitemporal_backtest_engine_train_test_split_and_economics(tmp_pat
 
 @pytest.mark.asyncio
 async def test_run_backtest_cli_writes_json_and_markdown_reports(tmp_path: Path) -> None:
-    """
-    EN: End-to-end check that scripts/run_backtest.py writes timestamped JSON and Markdown reports.
-    DE: End-to-End-Prüfung, dass scripts/run_backtest.py JSON- und Markdown-Berichte erstellt.
-    """
     cache_dir = tmp_path / "cache"
     _seed_historical_caches(cache_dir)
 
