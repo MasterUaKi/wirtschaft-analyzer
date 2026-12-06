@@ -1,45 +1,38 @@
 # File: pyproject.toml
-# Version: 0.3.6 | Release Date: 2026-12-01
+# Version: 0.5.0 | Release Date: 2026-12-05
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
+# EN: Package metadata, dependencies, and pytest configuration for Wirtschaft-Analyzer.
+# DE: Paketmetadaten, Abhaengigkeiten und Pytest-Konfiguration fuer Wirtschaft-Analyzer.
 
 [build-system]
-requires = ["setuptools>=69.0.0", "wheel"]
+requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "wirtschaft-analyzer"
-version = "0.3.6"
-description = "Modular empirical stock & news forecasting testbed powered by PyCognition with reconcile_and_evolve(), SkillEvolutionEngine, versioned System 1 skills, BUY/SELL/HOLD signals, and monthly retrospectives"
+version = "0.5.0"
+description = "Closed-loop market forecast, reconciliation, and strategy IdeaLab system built on PyCognition."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "LGPL-3.0-or-later" }
 authors = [
-    { name = "Oleh Riabtsev" }
-]
-maintainers = [
-    { name = "Oleh Riabtsev" }
+  { name = "Oleh Riabtsev", email = "masteruaki@users.noreply.github.com" }
 ]
 dependencies = [
-    "pycognition>=1.4.9",
-    "httpx>=0.27.0",
-    "beautifulsoup4>=4.12.0",
-    "pydantic>=2.7.0"
+  "httpx>=0.27.0",
+  "pydantic>=2.0.0",
+  "pycognition",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=8.0.0",
-    "pytest-asyncio>=0.23.0"
+  "pytest>=8.0.0",
+  "pytest-asyncio>=0.23.0",
 ]
-
-[tool.setuptools]
-package-dir = { "" = "src" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["wirtschaft_analyzer*"]
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 asyncio_mode = "strict"
-asyncio_default_fixture_loop_scope = "function"
