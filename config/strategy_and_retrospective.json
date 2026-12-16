@@ -100,7 +100,13 @@
   "capital_plan": {
     "start_date": "2026-11-30",
     "daily_contribution_eur": 17.0,
-    "max_position_weight": 0.1
+    "max_position_weight": 0.1,
+    "allocation_mode": "spot_cash_pool_reinvest",
+    "reinvest_free_cash": true,
+    "allow_short": false,
+    "hold_until_sell": true,
+    "max_single_position_share": 0.35,
+    "exit_on_bearish_signal": true
   },
   "token_pricing": {
     "eur_per_usd": 0.92,

@@ -1,0 +1,42 @@
+=== TABLE 2: LIVE decision_journal.db VERIFICATION & GUARD BREAKDOWN ===
+Overall Verified Outcomes (n=66): mean_brier_score=0.252127 | hit_rate=51.52%
+
+--- 2A. Mean Brier Score by Decision Date (decided_at) ---
+  date=2026-12-01 | total=18 | verified=18 (active=16) | brier_all=0.262422 | brier_active=0.273175 | brier_hold=0.176400 | hit_rate=50.00%
+  date=2026-12-02 | total=13 | verified=13 (active=6) | brier_all=0.255862 | brier_active=0.245200 | brier_hold=0.265000 | hit_rate=53.85%
+  date=2026-12-04 | total=9 | verified=9 (active=9) | brier_all=0.259467 | brier_active=0.259467 | brier_hold=N/A | hit_rate=44.44%
+  date=2026-12-05 | total=9 | verified=9 (active=0) | brier_all=0.242289 | brier_active=N/A | brier_hold=0.242289 | hit_rate=55.56%
+  date=2026-12-06 | total=9 | verified=9 (active=1) | brier_all=0.239922 | brier_active=0.108900 | brier_hold=0.256300 | hit_rate=55.56%
+  date=2026-12-07 | total=8 | verified=8 (active=1) | brier_all=0.239437 | brier_active=0.102400 | brier_hold=0.259014 | hit_rate=50.00%
+  date=2026-12-08 | total=7 | verified=0 (active=0) | brier_all=N/A | brier_active=N/A | brier_hold=N/A | hit_rate=N/A
+
+--- 2B. Mean Brier Score: Active (BUY/SELL) vs. HOLD (Verified Outcomes) ---
+  group=ACTIVE (BUY+SELL) | signal=BUY | verified_n=20 | mean_brier=0.272140 | hit_rate=40.00%
+  group=ACTIVE (BUY+SELL) | signal=SELL | verified_n=13 | mean_brier=0.226592 | hit_rate=69.23%
+  group=HOLD | signal=HOLD | verified_n=33 | mean_brier=0.250058 | hit_rate=51.52%
+
+--- 2C. Exact Guard Reason Counts Across All Live Runs ---
+  signal=BUY | total=10 | verified=10 | mean_brier=0.230010 | reason=system1_skill_confirmed
+  signal=BUY | total=5 | verified=5 | mean_brier=0.303660 | reason=system1_skill_idea12_p55_d20_h10
+  signal=BUY | total=4 | verified=4 | mean_brier=0.310000 | reason=EN: Direction UP with delta +0.80% >= +0.50% and prob 0.6000. DE: Richtung UP mit Delta +0.80% >= +0.50% und Prob 0.6000.
+  signal=BUY | total=1 | verified=1 | mean_brier=0.384400 | reason=EN: Direction UP with delta +1.20% >= +0.50% and prob 0.6200. DE: Richtung UP mit Delta +1.20% >= +0.50% und Prob 0.6200.
+  signal=HOLD | total=31 | verified=24 | mean_brier=0.253387 | reason=system1_skill_overconfidence_prob_guard
+  signal=HOLD | total=8 | verified=8 | mean_brier=0.249275 | reason=system1_skill_confirmed
+  signal=HOLD | total=1 | verified=1 | mean_brier=0.176400 | reason=EN: Calibrated probability (0.5800) below minimum (0.6000); holding. DE: Kalibrierte Wahrscheinlichkeit (0.5800) unter Minimum (0.6000); Signal auf HOLD.
+  signal=SELL | total=6 | verified=6 | mean_brier=0.280000 | reason=system1_skill_confirmed
+  signal=SELL | total=4 | verified=4 | mean_brier=0.204225 | reason=system1_skill_idea12_p55_d20_h10
+  signal=SELL | total=2 | verified=2 | mean_brier=0.144400 | reason=EN: Direction DOWN with delta -1.20% <= -0.50% and prob 0.6200. DE: Richtung DOWN mit Delta -1.20% <= -0.50% und Prob 0.6200.
+  signal=SELL | total=1 | verified=1 | mean_brier=0.160000 | reason=EN: Direction DOWN with delta -0.80% <= -0.50% and prob 0.6000. DE: Richtung DOWN mit Delta -0.80% <= -0.50% und Prob 0.6000.
+
+=== TABLE 1: PER-TICKER 1-YEAR ATTRIBUTION (idea_03_p52_d20_h10 vs 256-STEP B&H) ===
+Verification check -> overall_roi=3.72% | active_signals=212 | hit_rate=46.71%
+  SAP.DE   | total= 45 | BUY=32 | SELL= 0 | HOLD=13 | verified= 45 | hit_all=40.00%  | hit_active=46.88%  | strategy_ret= +26.29% | bh_256_ret= -11.53%
+  SIE.DE   | total= 27 | BUY=19 | SELL= 0 | HOLD= 8 | verified= 27 | hit_all=48.15%  | hit_active=68.42%  | strategy_ret= +17.42% | bh_256_ret= +11.87%
+  ALV.DE   | total= 37 | BUY=13 | SELL= 0 | HOLD=24 | verified= 37 | hit_all=62.16%  | hit_active=76.92%  | strategy_ret=  +6.03% | bh_256_ret= +28.50%
+  DTE.DE   | total= 11 | BUY= 4 | SELL= 0 | HOLD= 7 | verified= 11 | hit_all=45.45%  | hit_active=50.00%  | strategy_ret=  -3.61% | bh_256_ret=  -0.22%
+  MBG.DE   | total= 10 | BUY= 0 | SELL= 0 | HOLD=10 | verified= 10 | hit_all=40.00%  | hit_active=N/A     | strategy_ret=  +0.00% | bh_256_ret= -37.42%
+  NVDA.US  | total= 44 | BUY=30 | SELL= 0 | HOLD=14 | verified= 44 | hit_all=54.55%  | hit_active=53.33%  | strategy_ret=  -1.13% | bh_256_ret= -17.49%
+  MSFT.US  | total= 20 | BUY=15 | SELL= 2 | HOLD= 3 | verified= 20 | hit_all=45.00%  | hit_active=35.29%  | strategy_ret=  -2.70% | bh_256_ret=  -2.15%
+  AAPL.US  | total= 15 | BUY= 9 | SELL= 1 | HOLD= 5 | verified= 15 | hit_all=66.67%  | hit_active=70.00%  | strategy_ret=  +7.46% | bh_256_ret= +25.99%
+  AMZN.US  | total= 55 | BUY=41 | SELL= 8 | HOLD= 6 | verified= 55 | hit_all=38.18%  | hit_active=38.78%  | strategy_ret=  +4.82% | bh_256_ret= +14.98%
+  JNJ.US   | total= 40 | BUY=35 | SELL= 3 | HOLD= 2 | verified= 40 | hit_all=37.50%  | hit_active=39.47%  | strategy_ret= -17.43% | bh_256_ret= +33.86%

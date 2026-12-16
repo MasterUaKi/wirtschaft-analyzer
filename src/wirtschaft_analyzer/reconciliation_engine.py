@@ -1,14 +1,14 @@
 # File: src/wirtschaft_analyzer/reconciliation_engine.py
-# Version: 0.5.0 | Release Date: 2026-12-05
+# Version: 0.6.0 | Release Date: 2026-12-14
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: System 1 skill execution, rollback, decision journaling, and inter-run reconciliation with weekend/freeze guards.
-# DE: System-1-Skill-Ausführung, Rollback, Entscheidungsjournal und Abgleich mit Wochenend-/Freeze-Schutz.
+# EN: System 1 skill execution, rollback, Top-K cross-sectional ranking, decision journaling, and reconciliation.
+# DE: System-1-Skill-Ausführung, Rollback, Top-K-Querschnitts-Ranking, Entscheidungsjournal und Abgleich.
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from pycognition.prediction.hypothesis import Hypothesis
 from pycognition.skill_evolution import EvolutionSynthesisOutcome, MismatchObservation, SkillEvolutionEngine
@@ -24,9 +24,9 @@ from wirtschaft_analyzer.strategy_signals import ActionSignal, SignalEvaluation,
 class SkillReconciliationManager:
     """
     EN: Manages System 1 versioned skill execution/rollback, BUY/SELL/HOLD evaluation,
-        decision journaling, and reconciling prior forecasts against current prices/news.
+        cross-sectional Top-K signal filtering, decision journaling, and reconciliation.
     DE: Verwaltet System-1-Skill-Ausführung/-Rollback, BUY/SELL/HOLD-Bewertung,
-        Entscheidungsjournal und Abgleich früherer Prognosen mit aktuellen Kursen/News.
+        Top-K-Signalfilterung, Entscheidungsjournal und Abgleich.
     """
 
     def __init__(
@@ -78,6 +78,40 @@ class SkillReconciliationManager:
         if isinstance(forecast_sec, dict) and "skip_reconcile_on_zero_delta" in forecast_sec:
             return bool(forecast_sec.get("skip_reconcile_on_zero_delta"))
         return True
+
+    def _get_top_k_config(self) -> Dict[str, Any]:
+        raw_cfg = self.signal_engine.config.raw if isinstance(self.signal_engine.config.raw, dict) else {}
+        sec = raw_cfg.get("top_k_selection") if isinstance(raw_cfg.get("top_k_selection"), dict) else {}
+        sectors_raw = sec.get("ticker_sectors") if isinstance(sec.get("ticker_sectors"), dict) else {}
+        ticker_sectors = {
+            str(k).strip().upper(): str(v).strip().lower()
+            for k, v in sectors_raw.items()
+            if str(k).strip() and str(v).strip()
+        }
+        return {
+            "enabled": bool(sec.get("enabled", False)),
+            "max_daily_signals": max(0, int(sec.get("max_daily_signals", 2))),
+            "max_signals_per_sector": max(1, int(sec.get("max_signals_per_sector", 1))),
+            "ranking_metric": str(sec.get("ranking_metric", "prob_x_abs_delta")).strip().lower(),
+            "downgrade_signal": str(sec.get("downgrade_signal", "HOLD")).strip().upper(),
+            "downgrade_reason": str(sec.get("downgrade_reason", "top_k_rank_cutoff")).strip() or "top_k_rank_cutoff",
+            "ticker_sectors": ticker_sectors,
+        }
+
+    @staticmethod
+    def _compute_rank_score(
+        *,
+        calibrated_probability: float,
+        predicted_delta_pct: float,
+        metric: str,
+    ) -> float:
+        prob = float(calibrated_probability)
+        abs_delta = abs(float(predicted_delta_pct))
+        if metric in {"calibrated_probability", "prob", "probability"}:
+            return prob
+        if metric in {"abs_delta", "abs_delta_pct"}:
+            return abs_delta
+        return prob * abs_delta
 
     def register_system1_skill(
         self,
@@ -200,6 +234,220 @@ class SkillReconciliationManager:
             )
             return base_eval.model_copy(update={"reason": fallback_reason}), active_skill
 
+    def log_hypothesis_decisions_batch(
+        self,
+        *,
+        items: Sequence[Tuple[Hypothesis, float]],
+        report: CalibrationReport,
+        horizon_seconds: int,
+        decided_at: datetime,
+    ) -> None:
+        """
+        EN: Evaluates a batch of hypotheses, applies optional cross-sectional Top-K & sector
+            selection, updates last_signals, and persists all decisions to DecisionJournalStore.
+        DE: Bewertet einen Hypothesen-Batch, wendet optionales Top-K- und Sektor-Filtering an,
+            aktualisiert last_signals und speichert alle Entscheidungen im DecisionJournalStore.
+        """
+        if not items:
+            return
+
+        evaluated_entries: List[Dict[str, Any]] = []
+        for hyp, raw_prob in items:
+            cid = str(getattr(hyp, "target_canonical_id", "") or "")
+            ticker = self.canonical_to_ticker.get(cid) or cid
+            meta = dict(getattr(hyp, "metadata", None) or {})
+            src = str(meta.get("source") or getattr(hyp, "source", "") or "neuro_symbolic")
+            mode = "system2_semantic" if "semantic" in src.lower() or "deepseek" in src.lower() else "system1_symbolic"
+
+            baseline = float(
+                getattr(hyp, "baseline_value", None)
+                or meta.get("baseline_price")
+                or self.latest_price_by_ticker.get(ticker, 0.0)
+                or 0.0
+            )
+            direction_obj = getattr(hyp, "direction", "FLAT")
+            pred_dir = str(getattr(direction_obj, "value", direction_obj) or "FLAT").upper()
+            delta_pct = float(getattr(hyp, "predicted_delta_pct", 0.0) or 0.0)
+            cal_prob = float(getattr(hyp, "probability", raw_prob) or raw_prob)
+            bias_applied = float(getattr(report, "bias_offset", 0.0) or 0.0)
+            ev_list = getattr(hyp, "evidence", None) or []
+            ev_news_cnt = sum(
+                1
+                for ev in ev_list
+                if str(getattr(ev, "canonical_id", "") or "").startswith("news:")
+                or "news" in str(getattr(ev, "source_id", "") or "").lower()
+            )
+            matched_hl = int(
+                meta.get("target_matched_headlines")
+                or meta.get("matched_headlines")
+                or meta.get("news_count")
+                or meta.get("headlines_count")
+                or ev_news_cnt
+                or 0
+            )
+            raw_sent = (
+                meta.get("avg_sentiment_score")
+                if meta.get("avg_sentiment_score") is not None
+                else meta.get("avg_sentiment")
+            )
+            avg_sent = float(raw_sent) if raw_sent is not None else None
+            fb_flags = self.fallback_used_by_ticker.get(ticker, {})
+            used_fb = bool(fb_flags.get("quote", False)) or bool(fb_flags.get("news_rss", False))
+
+            sig_eval, active_skill = self.evaluate_signal_with_skill_or_engine(
+                direction=pred_dir,
+                predicted_delta_pct=delta_pct,
+                calibrated_probability=cal_prob,
+                matched_headlines_count=matched_hl,
+                used_fallback=used_fb,
+                stale_data=False,
+                ticker=ticker,
+                avg_sentiment_score=avg_sent,
+            )
+            skill_meta = (
+                {"skill_id": active_skill.skill_id, "skill_version": active_skill.version, "sha256": active_skill.sha256}
+                if active_skill is not None
+                else None
+            )
+            evaluated_entries.append(
+                {
+                    "hypothesis_id": str(getattr(hyp, "hypothesis_id", "")),
+                    "ticker": ticker,
+                    "canonical_id": cid,
+                    "decision_mode": mode,
+                    "model_or_rule_id": src,
+                    "baseline_price": baseline,
+                    "predicted_direction": pred_dir,
+                    "predicted_delta_pct": delta_pct,
+                    "raw_probability": raw_prob,
+                    "calibrated_probability": cal_prob,
+                    "calibration_bias_applied": bias_applied,
+                    "matched_headlines_count": matched_hl,
+                    "avg_sentiment_score": avg_sent,
+                    "fb_flags": fb_flags,
+                    "meta": meta,
+                    "sig_eval": sig_eval,
+                    "skill_meta": skill_meta,
+                    "top_k_meta": None,
+                }
+            )
+
+        topk_cfg = self._get_top_k_config()
+        if topk_cfg["enabled"]:
+            actionable_indices = [
+                idx
+                for idx, entry in enumerate(evaluated_entries)
+                if entry["sig_eval"].signal in {ActionSignal.BUY, ActionSignal.SELL}
+            ]
+            scored_indices: List[Tuple[float, int]] = []
+            for idx in actionable_indices:
+                entry = evaluated_entries[idx]
+                score = self._compute_rank_score(
+                    calibrated_probability=entry["calibrated_probability"],
+                    predicted_delta_pct=entry["predicted_delta_pct"],
+                    metric=topk_cfg["ranking_metric"],
+                )
+                scored_indices.append((score, idx))
+
+            scored_indices.sort(
+                key=lambda pair: (
+                    pair[0],
+                    evaluated_entries[pair[1]]["calibrated_probability"],
+                    abs(evaluated_entries[pair[1]]["predicted_delta_pct"]),
+                    evaluated_entries[pair[1]]["matched_headlines_count"],
+                    -pair[1],
+                ),
+                reverse=True,
+            )
+
+            selected_indices: Set[int] = set()
+            sector_counts: Dict[str, int] = {}
+            max_daily = int(topk_cfg["max_daily_signals"])
+            max_per_sector = int(topk_cfg["max_signals_per_sector"])
+            sector_map: Dict[str, str] = topk_cfg["ticker_sectors"]
+
+            for score, idx in scored_indices:
+                if len(selected_indices) >= max_daily:
+                    continue
+                tkr_up = evaluated_entries[idx]["ticker"].upper()
+                sector = sector_map.get(tkr_up, f"unclassified:{tkr_up}")
+                if sector_counts.get(sector, 0) >= max_per_sector:
+                    continue
+                selected_indices.add(idx)
+                sector_counts[sector] = sector_counts.get(sector, 0) + 1
+
+            downgrade_str = topk_cfg["downgrade_signal"]
+            downgrade_sig = (
+                ActionSignal(downgrade_str)
+                if downgrade_str in {s.value for s in ActionSignal}
+                else ActionSignal.HOLD
+            )
+            downgrade_reason = topk_cfg["downgrade_reason"]
+
+            for rank_pos, (score, idx) in enumerate(scored_indices, start=1):
+                entry = evaluated_entries[idx]
+                tkr_up = entry["ticker"].upper()
+                sector = sector_map.get(tkr_up, "unclassified")
+                is_selected = idx in selected_indices
+                entry["top_k_meta"] = {
+                    "selected": is_selected,
+                    "rank": rank_pos,
+                    "sector": sector,
+                    "rank_score": round(score, 6),
+                }
+                if not is_selected:
+                    entry["sig_eval"] = entry["sig_eval"].model_copy(
+                        update={"signal": downgrade_sig, "reason": downgrade_reason}
+                    )
+
+        for entry in evaluated_entries:
+            sig_eval: SignalEvaluation = entry["sig_eval"]
+            skill_meta = entry["skill_meta"]
+            top_k_meta = entry["top_k_meta"]
+            sig_payload = sig_eval.model_dump()
+            if skill_meta:
+                sig_payload["skill"] = skill_meta
+            if top_k_meta is not None:
+                sig_payload["top_k"] = top_k_meta
+            self.last_signals[entry["hypothesis_id"]] = sig_payload
+
+            ticker = entry["ticker"]
+            fb_flags = entry["fb_flags"]
+            evidence_snapshot: Dict[str, Any] = {
+                "source": entry["model_or_rule_id"],
+                "metadata": entry["meta"],
+                "signal_evaluation": sig_eval.model_dump(),
+                "active_skill": skill_meta,
+                "cached_fallback_urls": {
+                    f"{k[0]}:{k[1]}": v for k, v in self.cached_fallback_urls.items() if k[0] == ticker
+                },
+            }
+            if top_k_meta is not None:
+                evidence_snapshot["top_k"] = top_k_meta
+
+            self.journal.record_decision(
+                hypothesis_id=entry["hypothesis_id"],
+                ticker=ticker,
+                canonical_id=entry["canonical_id"],
+                horizon_seconds=horizon_seconds,
+                decision_mode=entry["decision_mode"],
+                model_or_rule_id=entry["model_or_rule_id"],
+                baseline_price=entry["baseline_price"],
+                predicted_direction=entry["predicted_direction"],
+                predicted_delta_pct=entry["predicted_delta_pct"],
+                raw_probability=entry["raw_probability"],
+                calibrated_probability=entry["calibrated_probability"],
+                action_signal=sig_eval.signal.value,
+                signal_reason=sig_eval.reason,
+                calibration_bias_applied=entry["calibration_bias_applied"],
+                matched_headlines_count=entry["matched_headlines_count"],
+                avg_sentiment_score=entry["avg_sentiment_score"],
+                used_fallback_quote=bool(fb_flags.get("quote", False)),
+                used_fallback_news=bool(fb_flags.get("news_rss", False)),
+                evidence_snapshot=evidence_snapshot,
+                decided_at=decided_at,
+            )
+
     def log_hypothesis_decision(
         self,
         *,
@@ -209,91 +457,10 @@ class SkillReconciliationManager:
         horizon_seconds: int,
         decided_at: datetime,
     ) -> None:
-        cid = str(getattr(hyp, "target_canonical_id", "") or "")
-        ticker = self.canonical_to_ticker.get(cid) or cid
-        meta = dict(getattr(hyp, "metadata", None) or {})
-        src = str(meta.get("source") or getattr(hyp, "source", "") or "neuro_symbolic")
-        mode = "system2_semantic" if "semantic" in src.lower() or "deepseek" in src.lower() else "system1_symbolic"
-
-        baseline = float(
-            getattr(hyp, "baseline_value", None)
-            or meta.get("baseline_price")
-            or self.latest_price_by_ticker.get(ticker, 0.0)
-            or 0.0
-        )
-        direction_obj = getattr(hyp, "direction", "FLAT")
-        pred_dir = str(getattr(direction_obj, "value", direction_obj) or "FLAT").upper()
-        delta_pct = float(getattr(hyp, "predicted_delta_pct", 0.0) or 0.0)
-        cal_prob = float(getattr(hyp, "probability", raw_prob) or raw_prob)
-        bias_applied = float(getattr(report, "bias_offset", 0.0) or 0.0)
-        ev_list = getattr(hyp, "evidence", None) or []
-        ev_news_cnt = sum(
-            1
-            for ev in ev_list
-            if str(getattr(ev, "canonical_id", "") or "").startswith("news:")
-            or "news" in str(getattr(ev, "source_id", "") or "").lower()
-        )
-        matched_hl = int(
-            meta.get("target_matched_headlines")
-            or meta.get("matched_headlines")
-            or meta.get("news_count")
-            or meta.get("headlines_count")
-            or ev_news_cnt
-            or 0
-        )
-        raw_sent = meta.get("avg_sentiment_score") if meta.get("avg_sentiment_score") is not None else meta.get("avg_sentiment")
-        avg_sent = float(raw_sent) if raw_sent is not None else None
-        fb_flags = self.fallback_used_by_ticker.get(ticker, {})
-        used_fb = bool(fb_flags.get("quote", False)) or bool(fb_flags.get("news_rss", False))
-
-        sig_eval, active_skill = self.evaluate_signal_with_skill_or_engine(
-            direction=pred_dir,
-            predicted_delta_pct=delta_pct,
-            calibrated_probability=cal_prob,
-            matched_headlines_count=matched_hl,
-            used_fallback=used_fb,
-            stale_data=False,
-            ticker=ticker,
-            avg_sentiment_score=avg_sent,
-        )
-        skill_meta = (
-            {"skill_id": active_skill.skill_id, "skill_version": active_skill.version, "sha256": active_skill.sha256}
-            if active_skill is not None
-            else None
-        )
-        sig_payload = sig_eval.model_dump()
-        if skill_meta:
-            sig_payload["skill"] = skill_meta
-        self.last_signals[str(getattr(hyp, "hypothesis_id", ""))] = sig_payload
-
-        self.journal.record_decision(
-            hypothesis_id=str(getattr(hyp, "hypothesis_id", "")),
-            ticker=ticker,
-            canonical_id=cid,
+        self.log_hypothesis_decisions_batch(
+            items=[(hyp, raw_prob)],
+            report=report,
             horizon_seconds=horizon_seconds,
-            decision_mode=mode,
-            model_or_rule_id=src,
-            baseline_price=baseline,
-            predicted_direction=pred_dir,
-            predicted_delta_pct=delta_pct,
-            raw_probability=raw_prob,
-            calibrated_probability=cal_prob,
-            action_signal=sig_eval.signal.value,
-            signal_reason=sig_eval.reason,
-            calibration_bias_applied=bias_applied,
-            matched_headlines_count=matched_hl,
-            avg_sentiment_score=avg_sent,
-            used_fallback_quote=bool(fb_flags.get("quote", False)),
-            used_fallback_news=bool(fb_flags.get("news_rss", False)),
-            evidence_snapshot={
-                "source": src,
-                "metadata": meta,
-                "signal_evaluation": sig_eval.model_dump(),
-                "active_skill": skill_meta,
-                "cached_fallback_urls": {
-                    f"{k[0]}:{k[1]}": v for k, v in self.cached_fallback_urls.items() if k[0] == ticker
-                },
-            },
             decided_at=decided_at,
         )
 

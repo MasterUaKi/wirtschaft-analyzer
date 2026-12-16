@@ -1,0 +1,385 @@
+{
+  "_meta": {
+    "file": "config/watchlist_30.json",
+    "version": "0.6.0",
+    "release_date": "2026-12-14",
+    "author": "Oleh Riabtsev (MasterUaKi)",
+    "description": "Balanced 30-stock liquid universe: 15 DAX 40 (.DE) + 15 S&P 100 (.US) instruments"
+  },
+  "default_horizon_seconds": 86400,
+  "instruments": [
+    {
+      "ticker": "SAP.DE",
+      "canonical_name": "SAP SE",
+      "aliases": [
+        "SAP",
+        "SAP SE",
+        "SAP.DE"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/SAP.DE",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=sap.de&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=SAP+SE+stock+OR+Aktie&hl=de&gl=DE&ceid=DE:de"
+    },
+    {
+      "ticker": "SIE.DE",
+      "canonical_name": "Siemens AG",
+      "aliases": [
+        "Siemens",
+        "Siemens AG",
+        "SIE.DE"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/SIE.DE",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=sie.de&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Siemens+AG+Aktie+OR+stock&hl=de&gl=DE&ceid=DE:de"
+    },
+    {
+      "ticker": "ALV.DE",
+      "canonical_name": "Allianz SE",
+      "aliases": [
+        "Allianz",
+        "Allianz SE",
+        "ALV.DE"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/ALV.DE",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=alv.de&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Allianz+SE+Aktie+OR+stock&hl=de&gl=DE&ceid=DE:de"
+    },
+    {
+      "ticker": "DTE.DE",
+      "canonical_name": "Deutsche Telekom AG",
+      "aliases": [
+        "Deutsche Telekom",
+        "Telekom",
+        "DTE.DE"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/DTE.DE",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=dte.de&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Deutsche+Telekom+Aktie+OR+stock&hl=de&gl=DE&ceid=DE:de"
+    },
+    {
+      "ticker": "MBG.DE",
+      "canonical_name": "Mercedes-Benz Group AG",
+      "aliases": [
+        "Mercedes-Benz",
+        "Mercedes-Benz Group",
+        "MBG.DE"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/MBG.DE",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=mbg.de&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Mercedes-Benz+Group+Aktie+OR+stock&hl=de&gl=DE&ceid=DE:de"
+    },
+    {
+      "ticker": "AIR.DE",
+      "canonical_name": "Airbus SE",
+      "aliases": [
+        "Airbus",
+        "Airbus SE",
+        "AIR.DE"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/AIR.DE",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=air.de&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Airbus+SE+Aktie+OR+stock&hl=de&gl=DE&ceid=DE:de"
+    },
+    {
+      "ticker": "BAS.DE",
+      "canonical_name": "BASF SE",
+      "aliases": [
+        "BASF",
+        "BASF SE",
+        "BAS.DE"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/BAS.DE",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=bas.de&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=BASF+SE+Aktie+OR+stock&hl=de&gl=DE&ceid=DE:de"
+    },
+    {
+      "ticker": "BAYN.DE",
+      "canonical_name": "Bayer AG",
+      "aliases": [
+        "Bayer",
+        "Bayer AG",
+        "BAYN.DE"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/BAYN.DE",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=bayn.de&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Bayer+AG+Aktie+OR+stock&hl=de&gl=DE&ceid=DE:de"
+    },
+    {
+      "ticker": "BMW.DE",
+      "canonical_name": "Bayerische Motoren Werke AG",
+      "aliases": [
+        "BMW",
+        "BMW AG",
+        "Bayerische Motoren Werke",
+        "BMW.DE"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/BMW.DE",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=bmw.de&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=BMW+AG+Aktie+OR+stock&hl=de&gl=DE&ceid=DE:de"
+    },
+    {
+      "ticker": "DB1.DE",
+      "canonical_name": "Deutsche Boerse AG",
+      "aliases": [
+        "Deutsche Boerse",
+        "Deutsche B?rse",
+        "DB1.DE"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/DB1.DE",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=db1.de&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Deutsche+Boerse+Aktie+OR+stock&hl=de&gl=DE&ceid=DE:de"
+    },
+    {
+      "ticker": "DBK.DE",
+      "canonical_name": "Deutsche Bank AG",
+      "aliases": [
+        "Deutsche Bank",
+        "Deutsche Bank AG",
+        "DBK.DE"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/DBK.DE",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=dbk.de&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Deutsche+Bank+Aktie+OR+stock&hl=de&gl=DE&ceid=DE:de"
+    },
+    {
+      "ticker": "DHL.DE",
+      "canonical_name": "Deutsche Post AG",
+      "aliases": [
+        "DHL",
+        "DHL Group",
+        "Deutsche Post",
+        "DHL.DE"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/DHL.DE",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=dhl.de&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=DHL+Group+OR+Deutsche+Post+Aktie&hl=de&gl=DE&ceid=DE:de"
+    },
+    {
+      "ticker": "IFX.DE",
+      "canonical_name": "Infineon Technologies AG",
+      "aliases": [
+        "Infineon",
+        "Infineon Technologies",
+        "IFX.DE"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/IFX.DE",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=ifx.de&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Infineon+Aktie+OR+stock&hl=de&gl=DE&ceid=DE:de"
+    },
+    {
+      "ticker": "MUV2.DE",
+      "canonical_name": "Muenchener Rueckversicherungs-Gesellschaft AG",
+      "aliases": [
+        "Munich Re",
+        "Muenchener Rueck",
+        "M?nchener R?ck",
+        "MUV2.DE"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/MUV2.DE",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=muv2.de&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Munich+Re+OR+Muenchener+Rueck+Aktie&hl=de&gl=DE&ceid=DE:de"
+    },
+    {
+      "ticker": "RHM.DE",
+      "canonical_name": "Rheinmetall AG",
+      "aliases": [
+        "Rheinmetall",
+        "Rheinmetall AG",
+        "RHM.DE"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/RHM.DE",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=rhm.de&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Rheinmetall+Aktie+OR+stock&hl=de&gl=DE&ceid=DE:de"
+    },
+    {
+      "ticker": "NVDA.US",
+      "canonical_name": "NVIDIA Corporation",
+      "aliases": [
+        "NVIDIA",
+        "Nvidia",
+        "NVDA",
+        "NVDA.US"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/NVDA",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=nvda.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=NVIDIA+NVDA+stock&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "ticker": "MSFT.US",
+      "canonical_name": "Microsoft Corporation",
+      "aliases": [
+        "Microsoft",
+        "MSFT",
+        "MSFT.US"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/MSFT",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=msft.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Microsoft+MSFT+stock&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "ticker": "AAPL.US",
+      "canonical_name": "Apple Inc.",
+      "aliases": [
+        "Apple",
+        "AAPL",
+        "AAPL.US"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/AAPL",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=aapl.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Apple+AAPL+stock&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "ticker": "AMZN.US",
+      "canonical_name": "Amazon.com Inc.",
+      "aliases": [
+        "Amazon",
+        "AMZN",
+        "AMZN.US"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/AMZN",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=amzn.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Amazon+AMZN+stock&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "ticker": "JNJ.US",
+      "canonical_name": "Johnson & Johnson",
+      "aliases": [
+        "Johnson & Johnson",
+        "JNJ",
+        "JNJ.US"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/JNJ",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=jnj.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Johnson+and+Johnson+JNJ+stock&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "ticker": "GOOGL.US",
+      "canonical_name": "Alphabet Inc.",
+      "aliases": [
+        "Alphabet",
+        "Google",
+        "GOOGL",
+        "GOOG",
+        "GOOGL.US"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/GOOGL",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=googl.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Alphabet+GOOGL+stock&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "ticker": "META.US",
+      "canonical_name": "Meta Platforms Inc.",
+      "aliases": [
+        "Meta",
+        "Meta Platforms",
+        "Facebook",
+        "META",
+        "META.US"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/META",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=meta.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Meta+Platforms+META+stock&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "ticker": "TSLA.US",
+      "canonical_name": "Tesla Inc.",
+      "aliases": [
+        "Tesla",
+        "TSLA",
+        "TSLA.US"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/TSLA",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=tsla.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Tesla+TSLA+stock&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "ticker": "AVGO.US",
+      "canonical_name": "Broadcom Inc.",
+      "aliases": [
+        "Broadcom",
+        "AVGO",
+        "AVGO.US"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/AVGO",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=avgo.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Broadcom+AVGO+stock&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "ticker": "ORCL.US",
+      "canonical_name": "Oracle Corporation",
+      "aliases": [
+        "Oracle",
+        "ORCL",
+        "ORCL.US"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/ORCL",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=orcl.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Oracle+ORCL+stock&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "ticker": "LLY.US",
+      "canonical_name": "Eli Lilly and Company",
+      "aliases": [
+        "Eli Lilly",
+        "Lilly",
+        "LLY",
+        "LLY.US"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/LLY",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=lly.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Eli+Lilly+LLY+stock&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "ticker": "UNH.US",
+      "canonical_name": "UnitedHealth Group Incorporated",
+      "aliases": [
+        "UnitedHealth",
+        "UnitedHealth Group",
+        "UNH",
+        "UNH.US"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/UNH",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=unh.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=UnitedHealth+UNH+stock&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "ticker": "JPM.US",
+      "canonical_name": "JPMorgan Chase & Co.",
+      "aliases": [
+        "JPMorgan",
+        "JPMorgan Chase",
+        "JPM",
+        "JPM.US"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/JPM",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=jpm.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=JPMorgan+Chase+JPM+stock&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "ticker": "V.US",
+      "canonical_name": "Visa Inc.",
+      "aliases": [
+        "Visa",
+        "Visa Inc",
+        "V.US"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/V",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=v.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Visa+Inc+V+stock&hl=en-US&gl=US&ceid=US:en"
+    },
+    {
+      "ticker": "XOM.US",
+      "canonical_name": "Exxon Mobil Corporation",
+      "aliases": [
+        "Exxon",
+        "Exxon Mobil",
+        "ExxonMobil",
+        "XOM",
+        "XOM.US"
+      ],
+      "quote_url": "https://query1.finance.yahoo.com/v8/finance/chart/XOM",
+      "fallback_quote_url": "https://stooq.com/q/l/?s=xom.us&f=sd2t2ohlcv&h&e=csv",
+      "news_rss_url": "https://news.google.com/rss/search?q=Exxon+Mobil+XOM+stock&hl=en-US&gl=US&ceid=US:en"
+    }
+  ]
+}

@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/backtest_helpers.py
-# Version: 0.3.35 | Release Date: 2026-12-04
+# Version: 0.6.1 | Release Date: 2026-12-16
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Helper utilities for BitemporalBacktestEngine (SQLite WAL, SIGINT pause guard, graph ingestion, metrics).
-# DE: Hilfsfunktionen fuer BitemporalBacktestEngine (SQLite-WAL, SIGINT-Pausenschutz, Graph-Erfassung, Metriken).
+# EN: Helper utilities for BitemporalBacktestEngine (SQLite WAL, SIGINT pause guard, graph ingestion, cash-pool metrics).
+# DE: Hilfsfunktionen fuer BitemporalBacktestEngine (SQLite-WAL, SIGINT-Pausenschutz, Graph-Erfassung, Cash-Pool-Metriken).
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ except ImportError:
         except ImportError:
             from pycognition.models import EntityNode, EntityObservation  # type: ignore[no-redef]
 
+from wirtschaft_analyzer.capital_tracker import simulate_cash_pool_portfolio
 from wirtschaft_analyzer.pipeline import MarketForecastPipeline
 
 
@@ -186,49 +187,20 @@ def summarize_journal_slice(
     daily_contribution_eur: float,
     max_position_weight: float,
     step_days: int,
+    reinvest_free_cash: bool = True,
+    allow_short: bool = False,
+    hold_until_sell: bool = True,
+    exit_on_bearish_signal: bool = True,
+    max_single_position_share: float = 0.35,
 ) -> Dict[str, Any]:
-    verified = [r for r in rows if r.get("verified_at") is not None]
-    actionable = [
-        r for r in verified
-        if str(r.get("action_signal") or r.get("signal_action") or "").upper() in {"BUY", "SELL"}
-    ]
-    correct = [
-        r for r in verified
-        if r.get("direction_correct") is not None and int(r["direction_correct"]) == 1
-    ]
-    briers = [float(r["brier_score"]) for r in verified if r.get("brier_score") is not None]
-
-    principal = float(daily_contribution_eur) * float(max(1, step_days))
-    equity = principal
-    raw_return_sum = 0.0
-    per_ticker: Dict[str, float] = {}
-
-    for r in actionable:
-        tkr = str(r.get("ticker") or "UNKNOWN")
-        act = str(r.get("action_signal") or r.get("signal_action") or "HOLD").upper()
-        actual_delta = float(r.get("actual_delta_pct") or 0.0)
-        signed_ret = actual_delta if act == "BUY" else -actual_delta
-        raw_return_sum += signed_ret
-        per_ticker[tkr] = round(per_ticker.get(tkr, 0.0) + signed_ret, 4)
-        alloc = equity * float(max_position_weight)
-        equity += alloc * (signed_ret / 100.0)
-
-    pnl = equity - principal
-    roi_pct = (pnl / principal * 100.0) if principal > 0 else 0.0
-    hit_rate = (len(correct) / len(verified) * 100.0) if verified else 0.0
-    mean_brier = round(sum(briers) / len(briers), 4) if briers else None
-
-    return {
-        "decisions_total": len(rows),
-        "verified_decisions": len(verified),
-        "actionable_signals": len(actionable),
-        "hit_rate_pct": round(hit_rate, 2),
-        "mean_brier_score": mean_brier,
-        "contribution_days": int(max(1, step_days)),
-        "principal_eur": round(principal, 2),
-        "current_equity_eur": round(equity, 2),
-        "strategy_pnl_eur": round(pnl, 2),
-        "roi_pct": round(roi_pct, 2),
-        "raw_signal_return_pct_sum": round(raw_return_sum, 4),
-        "per_ticker_return_pct": per_ticker,
-    }
+    return simulate_cash_pool_portfolio(
+        rows,
+        step_days=max(1, int(step_days)),
+        daily_contribution_eur=daily_contribution_eur,
+        max_position_weight=max_position_weight,
+        reinvest_free_cash=reinvest_free_cash,
+        allow_short=allow_short,
+        hold_until_sell=hold_until_sell,
+        exit_on_bearish_signal=exit_on_bearish_signal,
+        max_single_position_share=max_single_position_share,
+    )

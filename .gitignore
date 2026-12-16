@@ -19,3 +19,14 @@ data/*.json
 .env.*
 *.env
 data/
+
+# Runtime databases, caches & archives
+*.db
+*.db-wal
+*.db-shm
+*.tar.gz
+data/historical_cache/
+data/idea_lab_runs/
+data/live_10_stocks/
+data/live_30_stocks/
+data/backtest_runs/

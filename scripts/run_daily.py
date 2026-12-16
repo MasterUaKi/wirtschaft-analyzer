@@ -1,9 +1,9 @@
 # File: scripts/run_daily.py
-# Version: 0.3.6 | Release Date: 2026-12-02
+# Version: 0.6.1 | Release Date: 2026-12-16
 # Author: Oleh Riabtsev (MasterUaKi)
-# Repository: [https://github.com/MasterUaKi/wirtschaft-analyzer](https://github.com/MasterUaKi/wirtschaft-analyzer)
-# EN: Daily runner with single-line progress bar, ETA, deepseek-reasoner & LLM threshold tuning.
-# DE: Täglicher Runner mit einzeiliger Fortschrittsanzeige, ETA, deepseek-reasoner & LLM-Schwellenwertanpassung.
+# Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
+# EN: Daily runner with single-line progress bar, ETA, deepseek-reasoner & cash-pool capital reinvestment.
+# DE: Taeglicher Runner mit einzeiliger Fortschrittsanzeige, ETA, deepseek-reasoner & Cash-Pool-Reinvestition.
 
 from __future__ import annotations
 
@@ -129,11 +129,13 @@ def _render_markdown_summary(payload: Dict[str, Any]) -> str:
         f"- **Skill evolution target / activated:** `{rec.get('target_skill_version')}` -> `{rec.get('evolved_version')}` (`{rec.get('evolution_activated')}`)",
         f"- **New hypotheses:** `{payload.get('new_hypotheses_count', 0)}`",
         "",
-        "## Cumulative Capital (Daily 17 EUR)",
+        "## Cumulative Capital & Cash-Pool Reinvestment (Daily 17 EUR)",
         "",
+        f"- **Allocation mode:** `{cap.get('allocation_mode', 'spot_cash_pool_reinvest')}` (`exit_on_bearish={cap.get('exit_on_bearish_signal', True)}`, `max_share={cap.get('max_single_position_share', 0.35):.0%}`)",
         f"- **Contribution days:** `{cap['contribution_days']}` (from `{cap['start_date']}`)",
         f"- **Principal (EUR):** `{cap['principal_eur']:.2f}`",
-        f"- **Current equity (EUR):** `{cap['current_equity_eur']:.2f}`",
+        f"- **Current equity (EUR):** `{cap['current_equity_eur']:.2f}` (`Invested={cap.get('invested_equity_eur', 0.0):.2f} EUR`, `Free Cash={cap.get('free_cash_eur', 0.0):.2f} EUR`, `Utilization={cap.get('capital_utilization_pct', 0.0):.1f}%`)",
+        f"- **SELL proceeds reinvested (EUR):** `{cap.get('total_sell_proceeds_reinvested_eur', 0.0):.2f}` (`BUYs={cap.get('executed_buys', 0)}`, `SELLs={cap.get('executed_sells', 0)}`, `BearishExits={cap.get('bearish_flip_exits', 0)}`)",
         f"- **Strategy PnL (EUR):** `{cap['strategy_pnl_eur']:+.2f}` (`{cap['roi_pct']:+.2f}%` ROI)",
         f"- **Hit rate / Actionable signals:** `{cap['hit_rate_pct']:.2f}%` / `{cap['actionable_signals']}`",
         "",
@@ -154,7 +156,7 @@ def _render_markdown_summary(payload: Dict[str, Any]) -> str:
     else:
         for hyp_id, sig in signals.items():
             lines.append(
-                f"- `{hyp_id}` ({sig.get('ticker', 'N/A')}): **{sig.get('signal', 'HOLD')}** — {sig.get('reason', '')}"
+                f"- `{hyp_id}` ({sig.get('ticker', 'N/A')}): **{sig.get('signal', 'HOLD')}** ? {sig.get('reason', '')}"
             )
     lines.append("")
     lines.append("> Analytical research output only; not investment advice.")
@@ -194,8 +196,13 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
     start_str = args.start_date or str(cap_plan.get("start_date") or "2026-11-30")
     daily_eur = float(args.daily_eur) if args.daily_eur is not None else float(cap_plan.get("daily_contribution_eur", 17.0))
     pos_weight = (
-        float(args.position_weight) if args.position_weight is not None else float(cap_plan.get("max_position_weight", 0.10))
+        float(args.position_weight) if args.position_weight is not None else float(cap_plan.get("max_position_weight", 0.25))
     )
+    reinvest_free_cash = bool(cap_plan.get("reinvest_free_cash", True))
+    allow_short = bool(cap_plan.get("allow_short", False))
+    hold_until_sell = bool(cap_plan.get("hold_until_sell", True))
+    exit_on_bearish_signal = bool(cap_plan.get("exit_on_bearish_signal", True))
+    max_single_share = float(cap_plan.get("max_single_position_share", 0.35))
 
     as_of = _parse_iso_date(args.as_of_date) if args.as_of_date else datetime.now(timezone.utc).date()
     start_dt = _parse_iso_date(start_str)
@@ -224,17 +231,17 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
     _apply_semantic_model_override(pipe, cur_model)
 
     try:
-        progress.start_stage("collect", "Сбор котировок и RSS (10 акций)")
+        progress.start_stage("collect", f"???? ????????? ? RSS ({len(pipe.instruments)} ?????)")
         collection_stats = await pipe.collect_live_cycle()
         progress.complete_stage(
-            f"{collection_stats.get('quotes_ingested', 0)} котировок, {collection_stats.get('news_ingested', 0)} новостей"
+            f"{collection_stats.get('quotes_ingested', 0)} ?????????, {collection_stats.get('news_ingested', 0)} ????????"
         )
 
         target_skill_version = _resolve_next_skill_version(pipe, args.next_skill_version)
         with DeepSeekUsageInterceptor() as usage_hook:
             progress.start_stage(
                 "reconcile",
-                f"Сверка и порог ({cur_model})",
+                f"?????? ? ????? ({cur_model})",
                 status_fn=lambda: f"LLM: {usage_hook.api_calls}",
             )
             reconcile_res = pipe.reconcile_and_evolve(
@@ -242,27 +249,27 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
                 next_skill_version=target_skill_version,
             )
             progress.complete_stage(
-                f"сверено: {reconcile_res.get('reconciled_count', 0)}, навык: v{target_skill_version}"
+                f"???????: {reconcile_res.get('reconciled_count', 0)}, ?????: v{target_skill_version}"
             )
 
             progress.start_stage(
                 "hypotheses",
-                f"Гипотезы ({cur_model})",
-                status_fn=lambda: f"LLM: {usage_hook.api_calls}, ток: {usage_hook.prompt_tokens + usage_hook.completion_tokens}",
+                f"???????? ({cur_model})",
+                status_fn=lambda: f"LLM: {usage_hook.api_calls}, ???: {usage_hook.prompt_tokens + usage_hook.completion_tokens}",
             )
             hyps = await pipe.generate_hypotheses(
                 horizon_seconds=args.horizon_seconds,
                 reference_time=ref_dt,
             )
             progress.complete_stage(
-                f"гипотез: {len(hyps)}, ток: {usage_hook.prompt_tokens + usage_hook.completion_tokens}"
+                f"???????: {len(hyps)}, ???: {usage_hook.prompt_tokens + usage_hook.completion_tokens}"
             )
         signals_snapshot = dict(pipe.last_signals)
     finally:
         progress.stop_heartbeat()
         pipe.close()
 
-    progress.start_stage("reports", "Капитал (17 EUR/день) и отчёты")
+    progress.start_stage("reports", "??????? (17 EUR/???? + ????????) ? ??????")
     sys2_count = sum(
         1
         for h in hyps
@@ -305,10 +312,15 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
         as_of_date=as_of,
         daily_contribution_eur=daily_eur,
         max_position_weight=pos_weight,
+        reinvest_free_cash=reinvest_free_cash,
+        allow_short=allow_short,
+        hold_until_sell=hold_until_sell,
+        exit_on_bearish_signal=exit_on_bearish_signal,
+        max_single_position_share=max_single_share,
     )
 
     payload: Dict[str, Any] = {
-        "version": "0.3.6",
+        "version": "0.6.1",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "as_of_date": as_of.isoformat(),
         "data_dir": str(data_dir),
@@ -335,14 +347,14 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
     md_path.write_text(_render_markdown_summary(payload), encoding="utf-8")
     payload["saved_files"] = {"json": str(json_path), "markdown": str(md_path)}
 
-    progress.complete_stage(f"готово: {json_path.name}")
+    progress.complete_stage(f"??????: {json_path.name}")
     progress.finish_all()
     return payload
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Run daily 10-stock market pipeline, LLM-guided skill evolution, 17 EUR/day capital & token report."
+        description="Run daily market pipeline, LLM-guided skill evolution, cash-pool 17 EUR/day capital & token report."
     )
     parser.add_argument("--watchlist", default="config/watchlist.json", help="Path to watchlist JSON.")
     parser.add_argument("--strategy-config", default="config/strategy_and_retrospective.json", help="Strategy JSON.")

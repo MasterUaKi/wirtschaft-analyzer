@@ -1,0 +1,163 @@
+{
+  "_meta": {
+    "file": "config/strategy_30_topk.json",
+    "version": "0.6.0",
+    "release_date": "2026-12-14",
+    "author": "Oleh Riabtsev (MasterUaKi)",
+    "repository": "https://github.com/MasterUaKi/wirtschaft-analyzer",
+    "description": "30-stock DAX + S&P 100 strategy profile with cross-sectional Top-K signal ranking and sector cap"
+  },
+  "version": "0.6.0",
+  "release_date": "2026-12-14",
+  "author": "Oleh Riabtsev (MasterUaKi)",
+  "execution": {
+    "worker_threads": 4,
+    "monitoring_threads": 1,
+    "use_process_pool": true,
+    "in_memory_workers": true,
+    "checkpoint_interval_days": 25,
+    "auto_resume": true,
+    "max_concurrent_network_requests": 4
+  },
+  "forecasting": {
+    "default_horizon_seconds": 86400,
+    "enable_semantic_predictor": true,
+    "semantic_model": "deepseek-reasoner",
+    "enable_llm_threshold_tuning": true,
+    "min_matched_headlines_for_directional": 3,
+    "skip_reconcile_on_zero_delta": true,
+    "freeze_skill_evolution": false
+  },
+  "historical_depth": {
+    "depth": "1y",
+    "supported_presets": [
+      "1h",
+      "1d",
+      "1mo",
+      "4mo",
+      "1y"
+    ],
+    "explicit_start_date": null,
+    "explicit_end_date": null,
+    "force_refresh": false
+  },
+  "calibration": {
+    "enabled": true,
+    "min_samples": 3,
+    "learning_rate": 0.35
+  },
+  "self_healing": {
+    "enabled": true,
+    "cache_fallback_endpoints": true
+  },
+  "signal_policy": {
+    "min_calibrated_probability": 0.52,
+    "min_buy_delta_pct": 0.2,
+    "max_sell_delta_pct": -0.2,
+    "min_matched_headlines": 10,
+    "allow_fallback_assisted_signals": true,
+    "hold_on_stale_data": true,
+    "hold_on_low_headline_count": true
+  },
+  "top_k_selection": {
+    "enabled": true,
+    "max_daily_signals": 2,
+    "max_signals_per_sector": 1,
+    "ranking_metric": "prob_x_abs_delta",
+    "downgrade_signal": "HOLD",
+    "downgrade_reason": "top_k_rank_cutoff",
+    "ticker_sectors": {
+      "SAP.DE": "information_technology",
+      "IFX.DE": "information_technology",
+      "NVDA.US": "information_technology",
+      "MSFT.US": "information_technology",
+      "AAPL.US": "information_technology",
+      "AVGO.US": "information_technology",
+      "ORCL.US": "information_technology",
+      "SIE.DE": "industrials",
+      "AIR.DE": "industrials",
+      "DHL.DE": "industrials",
+      "RHM.DE": "industrials",
+      "ALV.DE": "financials",
+      "DB1.DE": "financials",
+      "DBK.DE": "financials",
+      "MUV2.DE": "financials",
+      "JPM.US": "financials",
+      "V.US": "financials",
+      "MBG.DE": "consumer_discretionary",
+      "BMW.DE": "consumer_discretionary",
+      "AMZN.US": "consumer_discretionary",
+      "TSLA.US": "consumer_discretionary",
+      "BAYN.DE": "healthcare",
+      "JNJ.US": "healthcare",
+      "LLY.US": "healthcare",
+      "UNH.US": "healthcare",
+      "DTE.DE": "communication_services",
+      "GOOGL.US": "communication_services",
+      "META.US": "communication_services",
+      "BAS.DE": "materials",
+      "XOM.US": "energy"
+    }
+  },
+  "threshold_adaptation": {
+    "min_prob_corridor_low": 0.6,
+    "min_prob_corridor_high": 0.66,
+    "tighten_step": 0.02,
+    "relax_step": 0.02,
+    "max_recent_observations": 12,
+    "recent_window_days": 4,
+    "min_headlines_on_low_coverage_miss": 3
+  },
+  "idea_lab": {
+    "min_calibrated_probability_grid": [
+      0.52
+    ],
+    "min_buy_delta_pct_grid": [
+      0.2,
+      0.35,
+      0.5
+    ],
+    "min_matched_headlines_grid": [
+      3,
+      6,
+      10
+    ],
+    "symmetric_sell_delta": true,
+    "lock_candidate_thresholds": true,
+    "top_k_results": 5,
+    "ranking_weights": {
+      "test_roi_weight": 1.0,
+      "test_hit_rate_weight": 0.15,
+      "test_brier_penalty_weight": 10.0,
+      "min_test_actionable_signals": 1
+    }
+  },
+  "retrospective": {
+    "window_days": 30,
+    "reports_subdir": "retrospectives"
+  },
+  "capital_plan": {
+    "start_date": "2026-12-15",
+    "daily_contribution_eur": 17.0,
+    "max_position_weight": 0.25,
+    "allocation_mode": "spot_cash_pool_reinvest",
+    "reinvest_free_cash": true,
+    "allow_short": false,
+    "hold_until_sell": true,
+    "max_single_position_share": 0.35,
+    "exit_on_bearish_signal": true
+  },
+  "token_pricing": {
+    "eur_per_usd": 0.92,
+    "current_model": {
+      "model_name": "deepseek-reasoner",
+      "input_per_1m_usd": 0.55,
+      "output_per_1m_usd": 2.19
+    },
+    "expensive_openai_model": {
+      "model_name": "openai-o1-pro",
+      "input_per_1m_usd": 150.0,
+      "output_per_1m_usd": 600.0
+    }
+  }
+}

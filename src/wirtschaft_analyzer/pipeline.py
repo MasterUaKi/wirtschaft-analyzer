@@ -1,9 +1,9 @@
 # File: src/wirtschaft_analyzer/pipeline.py
-# Version: 0.5.0 | Release Date: 2026-12-05
+# Version: 0.6.0 | Release Date: 2026-12-14
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Closed-loop market pipeline with :memory: SQLite mode, RAM news index, weekend guard, and snapshot pause/resume.
-# DE: Geschlossene Markt-Pipeline mit :memory:-SQLite-Modus, RAM-News-Index, Wochenendschutz und Snapshot-Pause/Fortsetzung.
+# EN: Closed-loop market pipeline with :memory: SQLite mode, RAM news index, Top-K batch ranking, and snapshots.
+# DE: Geschlossene Markt-Pipeline mit :memory:-SQLite-Modus, RAM-News-Index, Top-K-Batch-Ranking und Snapshots.
 
 from __future__ import annotations
 
@@ -347,6 +347,7 @@ class MarketForecastPipeline:
         ref = reference_time or datetime.now(timezone.utc)
         report = self.sync_calibration()
         created: List[Hypothesis] = []
+        pending_decisions: List[Tuple[Hypothesis, float]] = []
         for tkr, cid in self._ticker_to_canonical.items():
             ticker_news_ids = self._select_ticker_news_ids(tkr, ref, lookback_days=7)
             hyp = await self.predictor.predict(
@@ -355,8 +356,15 @@ class MarketForecastPipeline:
             if hyp is not None:
                 raw_prob = float(getattr(hyp, "probability", 0.5) or 0.5)
                 final_hyp = self._apply_calibration_if_enabled(hyp, report)
-                self.reconciler.log_hypothesis_decision(hyp=final_hyp, raw_prob=raw_prob, report=report, horizon_seconds=h, decided_at=ref)
+                pending_decisions.append((final_hyp, raw_prob))
                 created.append(final_hyp)
+        if pending_decisions:
+            self.reconciler.log_hypothesis_decisions_batch(
+                items=pending_decisions,
+                report=report,
+                horizon_seconds=h,
+                decided_at=ref,
+            )
         return created
 
     async def run_closed_loop(self, horizon_seconds: Optional[int] = None, reference_time: Optional[datetime] = None, emit_new_hypotheses: bool = True) -> ClosedLoopCycleResult:
@@ -372,11 +380,18 @@ class MarketForecastPipeline:
         )
         if result.generated_hypotheses:
             calibrated_list: List[Hypothesis] = []
+            pending_decisions: List[Tuple[Hypothesis, float]] = []
             for h_item in result.generated_hypotheses:
                 raw_prob = float(getattr(h_item, "probability", 0.5) or 0.5)
                 cal_item = self._apply_calibration_if_enabled(h_item, report)
-                self.reconciler.log_hypothesis_decision(hyp=cal_item, raw_prob=raw_prob, report=report, horizon_seconds=h, decided_at=ref)
+                pending_decisions.append((cal_item, raw_prob))
                 calibrated_list.append(cal_item)
+            self.reconciler.log_hypothesis_decisions_batch(
+                items=pending_decisions,
+                report=report,
+                horizon_seconds=h,
+                decided_at=ref,
+            )
             result = result.model_copy(update={"generated_hypotheses": calibrated_list})
         return result
 
