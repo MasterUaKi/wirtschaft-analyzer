@@ -145,7 +145,14 @@
     "allow_short": false,
     "hold_until_sell": true,
     "max_single_position_share": 0.35,
-    "exit_on_bearish_signal": true
+    "exit_on_bearish_signal": true,
+    "stop_loss_pct": 4.0,
+    "max_hold_days": 10,
+    "use_trading_days": false,
+    "fee_per_order_eur": 0.0,
+    "spread_bps_per_side": 0.0,
+    "min_buy_order_eur": 0.0,
+    "block_same_day_reentry": true
   },
   "token_pricing": {
     "eur_per_usd": 0.92,
@@ -159,5 +166,22 @@
       "input_per_1m_usd": 150.0,
       "output_per_1m_usd": 600.0
     }
+  },
+  "news_freshness": {
+    "half_life_hours": 24.0,
+    "max_age_hours": 48.0,
+    "min_fresh_items_before_fallback": 3,
+    "fallback_max_age_hours": 96.0,
+    "min_weight": 0.0
+  },
+  "journal_policy": {
+    "deduplicate_same_day": true,
+    "overwrite_pending_same_day": true,
+    "protect_verified_rows": true,
+    "enforce_day_ticker_unique_index": false
+  },
+  "graph_indexing": {
+    "enable_ticker_news_index": true,
+    "keep_list_nodes_fallback": true
   }
 }

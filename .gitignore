@@ -30,3 +30,7 @@ data/idea_lab_runs/
 data/live_10_stocks/
 data/live_30_stocks/
 data/backtest_runs/
+
+# Local backup files (EN/DE: Lokale Sicherungskopien)
+*.bak
+*.bak_*
