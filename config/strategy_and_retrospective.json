@@ -51,8 +51,8 @@
   },
   "signal_policy": {
     "min_calibrated_probability": 0.52,
-    "min_buy_delta_pct": 0.2,
-    "max_sell_delta_pct": -0.2,
+    "min_buy_delta_pct": 0.5,
+    "max_sell_delta_pct": -0.5,
     "min_matched_headlines": 10,
     "allow_fallback_assisted_signals": true,
     "hold_on_stale_data": true,
