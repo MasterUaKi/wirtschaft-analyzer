@@ -1,11 +1,13 @@
 # File: tests/test_strategy_and_retrospective.py
-# Version: 0.3.2 | Release Date: 2026-12-01
+# Version: 0.6.2 | Release Date: 2026-12-26
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
 # EN: Pytest suite for StrategySignalEngine, DecisionJournalStore, MonthlyRetrospectiveAnalyzer,
-#     System2RuleSynthesizer, and MarketForecastPipeline.synthesize_system1_rule().
-# DE: Pytest-Suite für StrategySignalEngine, DecisionJournalStore, MonthlyRetrospectiveAnalyzer,
-#     System2RuleSynthesizer und MarketForecastPipeline.synthesize_system1_rule().
+#     System2RuleSynthesizer, and MarketForecastPipeline.synthesize_system1_rule()
+#     (uses relative UTC timestamps so 30-day synthesis checks remain date-independent).
+# DE: Pytest-Suite fuer StrategySignalEngine, DecisionJournalStore, MonthlyRetrospectiveAnalyzer,
+#     System2RuleSynthesizer und MarketForecastPipeline.synthesize_system1_rule()
+#     (verwendet relative UTC-Zeitstempel fuer datumsunabhaengige 30-Tage-Synthesetests).
 
 from __future__ import annotations
 
@@ -73,7 +75,7 @@ def _make_config(tmp_path: Path) -> Path:
 def test_strategy_signal_engine_buy_sell_hold(tmp_path: Path) -> None:
     """
     EN: Verifies BUY, SELL, and HOLD classification across probability, delta, headline, and fallback guards.
-    DE: Prüft BUY-, SELL- und HOLD-Klassifikation anhand Wahrscheinlichkeit, Delta, Schlagzeilen und Fallback.
+    DE: Prueft BUY-, SELL- und HOLD-Klassifikation anhand Wahrscheinlichkeit, Delta, Schlagzeilen und Fallback.
     """
     cfg_path = _make_config(tmp_path)
     cfg = load_strategy_config(cfg_path)
@@ -140,7 +142,7 @@ def test_strategy_signal_engine_buy_sell_hold(tmp_path: Path) -> None:
 def test_journal_and_monthly_retrospective_metrics(tmp_path: Path) -> None:
     """
     EN: Verifies decision recording, outcome verification, conditional signal return, and retrospective report files.
-    DE: Prüft Entscheidungsprotokollierung, Verifikation, bedingte Signalrendite und Retrospektivberichte.
+    DE: Prueft Entscheidungsprotokollierung, Verifikation, bedingte Signalrendite und Retrospektivberichte.
     """
     journal = DecisionJournalStore(tmp_path / "decision_journal.db")
     base_time = datetime(2026, 11, 20, 10, 0, 0, tzinfo=timezone.utc)
@@ -229,7 +231,11 @@ def test_journal_and_monthly_retrospective_metrics(tmp_path: Path) -> None:
     )
 
     analyzer = MonthlyRetrospectiveAnalyzer(journal=journal, reports_dir=tmp_path / "retrospectives")
-    report = analyzer.analyze_period(days=30, end_time=datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc), write_files=True)
+    report = analyzer.analyze_period(
+        days=30,
+        end_time=datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc),
+        write_files=True,
+    )
 
     assert report.total_decisions == 3
     assert report.verified_decisions == 2
@@ -254,14 +260,18 @@ def test_synthesizer_and_pipeline_synthesize_system1_rule(tmp_path: Path) -> Non
     """
     EN: Verifies System2RuleSynthesizer tightening on poor accuracy/negative BUY return and
         MarketForecastPipeline.synthesize_system1_rule() config persistence and live update.
-    DE: Prüft System2RuleSynthesizer bei schwacher Trefferquote/negativer BUY-Rendite sowie
-        Persistenz und Live-Aktualisierung über MarketForecastPipeline.synthesize_system1_rule().
+    DE: Prueft System2RuleSynthesizer bei schwacher Trefferquote/negativer BUY-Rendite sowie
+        Persistenz und Live-Aktualisierung ueber MarketForecastPipeline.synthesize_system1_rule().
     """
     cfg_path = _make_config(tmp_path)
     journal = DecisionJournalStore(tmp_path / "data" / "decision_journal.db")
-    base_time = datetime(2026, 11, 15, 9, 0, 0, tzinfo=timezone.utc)
+    # EN: Anchor timestamps relative to current UTC so all 6 records stay inside days=30.
+    # DE: Zeitstempel relativ zu aktuellem UTC verankern, damit alle 6 Eintraege in days=30 bleiben.
+    now_utc = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    base_time = now_utc - timedelta(days=10)
 
-    # Create 6 verified decisions with poor accuracy (1/6 = 16.7%) and negative BUY signal return.
+    # Create 6 verified decisions on distinct UTC days with poor accuracy (1/6 = 16.7%)
+    # and negative BUY signal return.
     for idx in range(6):
         hyp_id = f"hyp_case_{idx}"
         sig = "BUY" if idx < 4 else "SELL"

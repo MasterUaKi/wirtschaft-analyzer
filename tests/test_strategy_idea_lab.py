@@ -1,9 +1,11 @@
 # File: tests/test_strategy_idea_lab.py
-# Version: 0.3.35 | Release Date: 2026-12-04
+# Version: 0.6.2 | Release Date: 2026-12-26
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Offline pytest suite verifying news_count propagation, summarize_journal_slice action_signal/hit_rate, and IdeaLab.
-# DE: Offline-Pytest-Suite fuer news_count-Uebergabe, summarize_journal_slice action_signal/hit_rate und IdeaLab.
+# EN: Offline pytest suite verifying news_count propagation (with isolated +/-0.20% strategy config),
+#     summarize_journal_slice action_signal/hit_rate, and IdeaLab pause/resume/CLI workflows.
+# DE: Offline-Pytest-Suite fuer news_count-Uebergabe (mit isolierter +/-0.20%-Konfig),
+#     summarize_journal_slice action_signal/hit_rate sowie IdeaLab Pause/Resume/CLI.
 
 from __future__ import annotations
 
@@ -37,6 +39,42 @@ from wirtschaft_analyzer.strategy_idea_lab import (
 from wirtschaft_analyzer.strategy_signals import StrategySignalEngine, load_strategy_config
 
 
+def _make_isolated_strategy_config(tmp_path: Path) -> Path:
+    """
+    EN: Writes an isolated +/-0.20% strategy config so metadata propagation tests do not
+        break when production signal_policy thresholds are tuned (e.g. +/-0.50%).
+    DE: Erstellt eine isolierte +/-0.20%-Konfiguration, damit Metadaten-Tests nicht durch
+        Anpassungen der Produktions-Schwellenwerte (z.B. +/-0.50%) fehlschlagen.
+    """
+    cfg_path = tmp_path / "strategy_isolated.json"
+    payload = {
+        "version": "0.6.2",
+        "forecasting": {
+            "default_horizon_seconds": 86400,
+            "enable_semantic_predictor": False,
+            "min_matched_headlines_for_directional": 3,
+        },
+        "calibration": {
+            "enabled": True,
+            "min_samples": 3,
+            "learning_rate": 0.35,
+            "up_direction_shrinkage_factor": 1.0,
+            "down_direction_shrinkage_factor": 1.0,
+        },
+        "signal_policy": {
+            "min_calibrated_probability": 0.52,
+            "min_buy_delta_pct": 0.20,
+            "max_sell_delta_pct": -0.20,
+            "min_matched_headlines": 10,
+            "allow_fallback_assisted_signals": False,
+            "hold_on_stale_data": True,
+            "hold_on_low_headline_count": True,
+        },
+    }
+    cfg_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return cfg_path
+
+
 def _seed_idea_lab_caches(cache_dir: Path) -> None:
     p_cache = HistoricalPriceCache(cache_dir / "prices.db")
     n_cache = HistoricalNewsCache(cache_dir / "news.db")
@@ -52,9 +90,14 @@ def _seed_idea_lab_caches(cache_dir: Path) -> None:
         next_price = round(price * (1.0 + delta / 100.0), 4)
         bars.append(
             HistoricalPriceBar(
-                ticker="SAP.DE", bar_date=day_str, open_price=price,
-                high_price=max(price, next_price) + 0.4, low_price=min(price, next_price) - 0.4,
-                close_price=next_price, volume=1_100_000.0, source="test_seed",
+                ticker="SAP.DE",
+                bar_date=day_str,
+                open_price=price,
+                high_price=max(price, next_price) + 0.4,
+                low_price=min(price, next_price) - 0.4,
+                close_price=next_price,
+                volume=1_100_000.0,
+                source="test_seed",
             )
         )
         price = next_price
@@ -69,8 +112,11 @@ def _seed_idea_lab_caches(cache_dir: Path) -> None:
             news.append(
                 HistoricalNewsItem(
                     headline_hash=make_headline_hash("SAP.DE", title, day_str),
-                    ticker="SAP.DE", published_at=pub_iso, title=title,
-                    source_name="TestWire", link=f"https://example.com/{idx}/{k}",
+                    ticker="SAP.DE",
+                    published_at=pub_iso,
+                    title=title,
+                    source_name="TestWire",
+                    link=f"https://example.com/{idx}/{k}",
                     sentiment_score=0.72 if idx % 2 == 0 else -0.72,
                 )
             )
@@ -86,7 +132,7 @@ def test_reconciler_extracts_news_count_and_avg_sentiment_from_symbolic_metadata
     journal = DecisionJournalStore(":memory:")
     reg = VersionedSkillRegistry(tmp_path / "skills")
     evo = SkillEvolutionEngine(registry=reg, default_skill_id="sys1_market_signal_skill")
-    cfg = load_strategy_config("config/strategy_and_retrospective.json")
+    cfg = load_strategy_config(_make_isolated_strategy_config(tmp_path))
     mgr = SkillReconciliationManager(
         graph=graph,
         journal=journal,
@@ -209,11 +255,19 @@ async def test_backtest_engine_in_memory_snapshot_pause_and_resume(tmp_path: Pat
             pause_ev.set()
 
     cfg = BacktestConfig(
-        watchlist_path=str(wl_path), strategy_config_path="config/strategy_and_retrospective.json",
-        cache_dir=str(cache_dir), data_dir=str(run_dir), depth_spec="1mo",
-        explicit_start_date="2026-11-01", explicit_end_date="2026-11-08",
-        train_ratio=0.75, offline_symbolic=True, skip_fetch=True,
-        in_memory=True, checkpoint_interval_days=2, resume_from_checkpoint=True,
+        watchlist_path=str(wl_path),
+        strategy_config_path="config/strategy_and_retrospective.json",
+        cache_dir=str(cache_dir),
+        data_dir=str(run_dir),
+        depth_spec="1mo",
+        explicit_start_date="2026-11-01",
+        explicit_end_date="2026-11-08",
+        train_ratio=0.75,
+        offline_symbolic=True,
+        skip_fetch=True,
+        in_memory=True,
+        checkpoint_interval_days=2,
+        resume_from_checkpoint=True,
     )
     paused_res = await BitemporalBacktestEngine(cfg, on_step_progress=_on_step, pause_event=pause_ev).run(reference_time=ref_dt)
     assert paused_res["status"] == "paused"
@@ -241,10 +295,26 @@ async def test_strategy_idea_lab_locked_thresholds_zero_evolutions_and_resume(tm
     strat_path.write_text(
         json.dumps(
             {
-                "execution": {"worker_threads": 1, "monitoring_threads": 1, "use_process_pool": False, "in_memory_workers": True, "auto_resume": True},
+                "execution": {
+                    "worker_threads": 1,
+                    "monitoring_threads": 1,
+                    "use_process_pool": False,
+                    "in_memory_workers": True,
+                    "auto_resume": True,
+                },
                 "forecasting": {"default_horizon_seconds": 86400, "enable_semantic_predictor": True},
-                "signal_policy": {"min_calibrated_probability": 0.55, "min_buy_delta_pct": 0.35, "max_sell_delta_pct": -0.35, "min_matched_headlines": 6},
-                "idea_lab": {"min_calibrated_probability_grid": [0.52, 0.55], "min_buy_delta_pct_grid": [0.20], "min_matched_headlines_grid": [3, 6], "lock_candidate_thresholds": True},
+                "signal_policy": {
+                    "min_calibrated_probability": 0.55,
+                    "min_buy_delta_pct": 0.35,
+                    "max_sell_delta_pct": -0.35,
+                    "min_matched_headlines": 6,
+                },
+                "idea_lab": {
+                    "min_calibrated_probability_grid": [0.52, 0.55],
+                    "min_buy_delta_pct_grid": [0.20],
+                    "min_matched_headlines_grid": [3, 6],
+                    "lock_candidate_thresholds": True,
+                },
             }
         ),
         encoding="utf-8",
@@ -254,20 +324,30 @@ async def test_strategy_idea_lab_locked_thresholds_zero_evolutions_and_resume(tm
     ref_dt = datetime(2026, 11, 8, 18, 0, 0, tzinfo=timezone.utc)
 
     lab_part1 = StrategyIdeaLab(
-        watchlist_path=str(wl_path), strategy_config_path=str(strat_path),
-        cache_dir=str(cache_dir), workspace_dir=str(ws), depth_spec="1mo",
-        explicit_start_date="2026-11-01", explicit_end_date="2026-11-08",
-        train_ratio=0.75, skip_fetch=True,
+        watchlist_path=str(wl_path),
+        strategy_config_path=str(strat_path),
+        cache_dir=str(cache_dir),
+        workspace_dir=str(ws),
+        depth_spec="1mo",
+        explicit_start_date="2026-11-01",
+        explicit_end_date="2026-11-08",
+        train_ratio=0.75,
+        skip_fetch=True,
     )
     res1 = await lab_part1.run_grid_search(reference_time=ref_dt, max_candidates=2)
     assert res1["candidates_evaluated"] == 2
     assert all(item["evolutions_count"] == 0 for item in res1["all_results"])
 
     lab_part2 = StrategyIdeaLab(
-        watchlist_path=str(wl_path), strategy_config_path=str(strat_path),
-        cache_dir=str(cache_dir), workspace_dir=str(ws), depth_spec="1mo",
-        explicit_start_date="2026-11-01", explicit_end_date="2026-11-08",
-        train_ratio=0.75, skip_fetch=True,
+        watchlist_path=str(wl_path),
+        strategy_config_path=str(strat_path),
+        cache_dir=str(cache_dir),
+        workspace_dir=str(ws),
+        depth_spec="1mo",
+        explicit_start_date="2026-11-01",
+        explicit_end_date="2026-11-08",
+        train_ratio=0.75,
+        skip_fetch=True,
     )
     res2 = await lab_part2.run_grid_search(reference_time=ref_dt, max_candidates=4)
     assert res2["status"] == "completed"
@@ -289,11 +369,22 @@ async def test_run_idea_lab_cli_writes_markdown_and_json_leaderboard(tmp_path: P
     )
 
     args = argparse.Namespace(
-        watchlist=str(wl_path), strategy_config="config/strategy_and_retrospective.json",
-        cache_dir=str(cache_dir), data_dir=str(tmp_path / "cli_lab"),
-        depth="1mo", start_date="2026-11-01", end_date="2026-11-05",
-        train_ratio=0.60, workers=1, daily_eur=17.0, position_weight=0.10,
-        horizon_seconds=86400, max_candidates=2, fetch_first=False, fresh=True, apply_best_to_config=False,
+        watchlist=str(wl_path),
+        strategy_config="config/strategy_and_retrospective.json",
+        cache_dir=str(cache_dir),
+        data_dir=str(tmp_path / "cli_lab"),
+        depth="1mo",
+        start_date="2026-11-01",
+        end_date="2026-11-05",
+        train_ratio=0.60,
+        workers=1,
+        daily_eur=17.0,
+        position_weight=0.10,
+        horizon_seconds=86400,
+        max_candidates=2,
+        fetch_first=False,
+        fresh=True,
+        apply_best_to_config=False,
     )
 
     res = await _run_idea_lab_cli(args)

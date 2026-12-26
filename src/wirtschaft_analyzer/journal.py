@@ -1,25 +1,58 @@
 # File: src/wirtschaft_analyzer/journal.py
-# Version: 0.3.1 | Release Date: 2026-11-30
+# Version: 0.6.2 | Release Date: 2026-12-26
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Persistent SQLite audit journal recording forecast decisions, BUY/SELL/HOLD signals, snapshots, and outcomes.
-# DE: Persistentes SQLite-Audit-Journal zur Protokollierung von Prognosen, BUY/SELL/HOLD-Signalen und Ergebnissen.
+# EN: Persistent SQLite audit journal with v0.6.2 same-day deduplication, PENDING upsert guard,
+#     VERIFIED protection, UTC normalization, and partial unique index (>= 2026-12-03).
+# DE: Persistentes SQLite-Audit-Journal mit v0.6.2-Tages-Deduplizierung, PENDING-Upsert-Schutz,
+#     VERIFIED-Absicherung, UTC-Normalisierung und partiellem Unique-Index (>= 2026-12-03).
 
 from __future__ import annotations
 
 import json
 import sqlite3
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .v062_patch_kit import (
+    SameDayVerifiedConflictError,
+    cleanup_same_day_duplicates as _kit_cleanup_same_day_duplicates,
+    ensure_day_ticker_unique_index as _kit_ensure_day_ticker_unique_index,
+    extract_utc_day,
+    find_same_day_duplicates as _kit_find_same_day_duplicates,
+    upsert_decision_record_by_day_ticker,
+)
+
+VERSION = "0.6.2"
+RELEASE_DATE = "2026-12-26"
+DEFAULT_PARTIAL_INDEX_SINCE = "2026-12-03"
+PARTIAL_DAY_TICKER_INDEX_NAME = "idx_decision_records_day_ticker_v062"
+
+__all__ = [
+    "DecisionJournalStore",
+    "SameDayVerifiedConflictError",
+    "VERSION",
+    "RELEASE_DATE",
+    "DEFAULT_PARTIAL_INDEX_SINCE",
+    "PARTIAL_DAY_TICKER_INDEX_NAME",
+]
+
 
 def _parse_dt(value: Any) -> Optional[datetime]:
+    """
+    EN: Parses datetime/date/timestamp/ISO string into a timezone-aware UTC datetime.
+    DE: Parst datetime/date/Timestamp/ISO-String in ein zeitzonenbewusstes UTC-datetime.
+    """
     if value is None:
         return None
     if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
     if isinstance(value, (int, float)):
         return datetime.fromtimestamp(float(value), tz=timezone.utc)
     if isinstance(value, str):
@@ -30,24 +63,64 @@ def _parse_dt(value: Any) -> Optional[datetime]:
             s = s[:-1] + "+00:00"
         try:
             dt = datetime.fromisoformat(s)
-            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
         except ValueError:
             return None
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
     return None
+
+
+def _validate_iso_day(value: str | date) -> str:
+    if isinstance(value, date):
+        return value.isoformat()
+    raw = str(value).strip()
+    if len(raw) < 10:
+        raise ValueError(f"Expected ISO date YYYY-MM-DD, got {value!r}")
+    return date.fromisoformat(raw[:10]).isoformat()
+
+
+def _validate_index_name(name: str) -> str:
+    cleaned = str(name).strip()
+    if not cleaned or not all(ch.isalnum() or ch == "_" for ch in cleaned):
+        raise ValueError(f"Unsafe SQLite index name: {name!r}")
+    return cleaned
 
 
 class DecisionJournalStore:
     """
-    EN: Stores immutable decision snapshots and analytical BUY/SELL/HOLD signals at forecast creation time,
-        then attaches post-horizon verification outcomes for retrospective evaluation.
-    DE: Speichert unveränderliche Entscheidungs-Snapshots und BUY/SELL/HOLD-Signale zum Prognosezeitpunkt
-        und verknüpft nachfolgende Verifikationsergebnisse für die retrospektive Auswertung.
+    EN: Stores decision snapshots and analytical BUY/SELL/HOLD signals with v0.6.2 same-day
+        PENDING upsert protection and immutable VERIFIED outcomes for retrospective evaluation.
+    DE: Speichert Entscheidungs-Snapshots und BUY/SELL/HOLD-Signale mit v0.6.2-Upsert-Schutz
+        fuer offene PENDING-Zeilen und geschuetzten VERIFIED-Ergebnissen fuer die Auswertung.
     """
 
-    def __init__(self, db_path: Path | str) -> None:
+    def __init__(
+        self,
+        db_path: Path | str,
+        *,
+        deduplicate_same_day: bool = True,
+        overwrite_pending_same_day: bool = True,
+        protect_verified_rows: bool = True,
+        enforce_day_ticker_unique_index: bool = False,
+        partial_unique_index_since: str = DEFAULT_PARTIAL_INDEX_SINCE,
+    ) -> None:
         self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._is_memory = str(db_path).strip() == ":memory:"
+        if not self._is_memory:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+
+        self.deduplicate_same_day = bool(deduplicate_same_day)
+        self.overwrite_pending_same_day = bool(overwrite_pending_same_day)
+        self.protect_verified_rows = bool(protect_verified_rows)
+        self.enforce_day_ticker_unique_index = bool(enforce_day_ticker_unique_index)
+        self.partial_unique_index_since = _validate_iso_day(partial_unique_index_since)
+
+        self.last_record_action: Optional[str] = None
+        self.partial_index_status: Dict[str, Any] = {}
+        self.full_index_status: Dict[str, Any] = {}
+
+        self._conn = sqlite3.connect(str(db_path if self._is_memory else self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
 
@@ -110,6 +183,13 @@ class DecisionJournalStore:
             )
             self._ensure_columns()
 
+        self.partial_index_status = self.ensure_partial_day_ticker_unique_index(
+            since_date=self.partial_unique_index_since,
+            index_name=PARTIAL_DAY_TICKER_INDEX_NAME,
+        )
+        if self.enforce_day_ticker_unique_index:
+            self.full_index_status = self.ensure_day_ticker_unique_index(dry_run=False)
+
     def _ensure_columns(self) -> None:
         rec_cols = {
             str(r["name"])
@@ -126,6 +206,130 @@ class DecisionJournalStore:
         }
         if "signal_return_pct" not in out_cols:
             self._conn.execute("ALTER TABLE decision_outcomes ADD COLUMN signal_return_pct REAL NOT NULL DEFAULT 0.0")
+
+    def find_same_day_duplicates(self) -> List[Dict[str, Any]]:
+        """
+        EN: Returns all (UTC day, UPPER(ticker)) groups containing more than one record.
+        DE: Liefert alle (UTC-Tag, UPPER(ticker))-Gruppen mit mehr als einem Datensatz.
+        """
+        return _kit_find_same_day_duplicates(self._conn)
+
+    def ensure_day_ticker_unique_index(
+        self,
+        *,
+        index_name: str = "idx_decision_records_day_ticker",
+        dry_run: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        EN: Ensures a full-table unique index on (UTC day, UPPER(ticker)) when zero duplicates exist.
+        DE: Legt einen vollstaendigen Unique-Index auf (UTC-Tag, UPPER(ticker)) an, falls keine Duplikate vorliegen.
+        """
+        safe_name = _validate_index_name(index_name)
+        return _kit_ensure_day_ticker_unique_index(self._conn, index_name=safe_name, dry_run=dry_run)
+
+    def ensure_partial_day_ticker_unique_index(
+        self,
+        *,
+        since_date: Optional[str] = None,
+        index_name: str = PARTIAL_DAY_TICKER_INDEX_NAME,
+    ) -> Dict[str, Any]:
+        """
+        EN: Ensures a partial unique index on (UTC day, UPPER(ticker)) from since_date onward,
+            leaving legacy verified records prior to since_date untouched.
+        DE: Legt einen partiellen Unique-Index auf (UTC-Tag, UPPER(ticker)) ab since_date an,
+            sodass verifizierte Alt-Daten vor since_date unveraendert bleiben.
+        """
+        safe_name = _validate_index_name(index_name)
+        cutoff = _validate_iso_day(since_date or self.partial_unique_index_since)
+        dup_groups = self._conn.execute(
+            """
+            SELECT COUNT(*) FROM (
+                SELECT 1
+                FROM decision_records
+                WHERE substr(decided_at, 1, 10) >= ?
+                GROUP BY substr(decided_at, 1, 10), UPPER(ticker)
+                HAVING COUNT(*) > 1
+            )
+            """,
+            (cutoff,),
+        ).fetchone()[0]
+        if int(dup_groups or 0) > 0:
+            return {
+                "status": "blocked_by_duplicates",
+                "index_name": safe_name,
+                "since_date": cutoff,
+                "duplicate_groups": int(dup_groups),
+            }
+
+        # EN: SQLite partial index WHERE clauses forbid bound parameters; cutoff is ISO-validated above.
+        # DE: SQLite erlaubt in partiellen Index-WHERE-Klauseln keine Platzhalter; cutoff ist ISO-validiert.
+        with self._conn:
+            self._conn.execute(
+                f"""
+                CREATE UNIQUE INDEX IF NOT EXISTS "{safe_name}"
+                ON decision_records (substr(decided_at, 1, 10), UPPER(ticker))
+                WHERE substr(decided_at, 1, 10) >= '{cutoff}'
+                """
+            )
+        return {
+            "status": "created_or_exists",
+            "index_name": safe_name,
+            "since_date": cutoff,
+            "duplicate_groups": 0,
+        }
+
+    def cleanup_same_day_duplicates(
+        self,
+        *,
+        keep: str = "latest",
+        dry_run: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        EN: Removes unverified same-day duplicate rows while preserving VERIFIED rows and outcomes.
+        DE: Entfernt unverifizierte Tages-Duplikate und behaelt VERIFIED-Zeilen sowie Outcomes bei.
+        """
+        if self._is_memory:
+            raise ValueError("cleanup_same_day_duplicates requires a file-backed SQLite database")
+        return _kit_cleanup_same_day_duplicates(self.db_path, keep=keep, dry_run=dry_run)
+
+    def backup_database(self, tag: str = "bak_v062") -> Path:
+        """
+        EN: Creates a WAL-safe online SQLite backup alongside db_path using the active connection.
+        DE: Erstellt ein WAL-sicheres Online-SQLite-Backup neben db_path ueber die aktive Verbindung.
+        """
+        if self._is_memory:
+            raise ValueError("backup_database requires a file-backed SQLite database")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        bak_path = self.db_path.parent / f"{self.db_path.name}.{tag}_{stamp}.sqlite"
+        dst = sqlite3.connect(str(bak_path))
+        try:
+            self._conn.backup(dst)
+        finally:
+            dst.close()
+        return bak_path
+
+    def count_records_for_day(
+        self,
+        day: str | date,
+        *,
+        ticker: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> int:
+        """
+        EN: Counts decision records for a given UTC day with optional ticker and status filters.
+        DE: Zaehlt Entscheidungsdatensaetze fuer einen UTC-Tag mit optionalem Ticker-/Status-Filter.
+        """
+        iso_day = _validate_iso_day(day)
+        sql = "SELECT COUNT(*) FROM decision_records WHERE substr(decided_at, 1, 10) = ?"
+        params: List[Any] = [iso_day]
+        if ticker:
+            sql += " AND UPPER(ticker) = UPPER(?)"
+            params.append(str(ticker).strip())
+        if status:
+            sql += " AND UPPER(status) = UPPER(?)"
+            params.append(str(status).strip())
+        row = self._conn.execute(sql, params).fetchone()
+        return int(row[0]) if row else 0
 
     def record_decision(
         self,
@@ -150,24 +354,89 @@ class DecisionJournalStore:
         used_fallback_news: bool = False,
         evidence_snapshot: Optional[Dict[str, Any]] = None,
         decided_at: Optional[datetime] = None,
+        allow_overwrite_verified: Optional[bool] = None,
     ) -> str:
         """
-        EN: Records a new forecast decision entry if hypothesis_id has not yet been logged.
-        DE: Protokolliert eine neue Prognoseentscheidung, sofern hypothesis_id noch nicht erfasst wurde.
+        EN: Records a forecast decision. Existing hypothesis_id stays idempotent; when
+            deduplicate_same_day is enabled, a new decision for the same (UTC day, ticker)
+            replaces an unverified PENDING row and refuses to overwrite VERIFIED records.
+        DE: Protokolliert eine Prognoseentscheidung. Vorhandene hypothesis_id bleibt idempotent;
+            bei aktiviertem deduplicate_same_day ersetzt ein neuer Eintrag fuer denselben
+            (UTC-Tag, Ticker) offene PENDING-Zeilen und schuetzt VERIFIED-Eintraege.
         """
         existing = self._conn.execute(
             "SELECT decision_id FROM decision_records WHERE hypothesis_id = ?",
             (hypothesis_id,),
         ).fetchone()
         if existing is not None:
+            self.last_record_action = "skipped_existing_hypothesis"
             return str(existing["decision_id"])
 
         dec_dt = _parse_dt(decided_at) or datetime.now(timezone.utc)
         tgt_dt = dec_dt + timedelta(seconds=max(1, int(horizon_seconds)))
         decision_id = f"dec_{uuid.uuid4().hex[:16]}"
+        ticker_norm = str(ticker).strip().upper()
         base_px = float(baseline_price)
         delta_pct = float(predicted_delta_pct)
         pred_px = base_px * (1.0 + delta_pct / 100.0) if base_px > 0 else 0.0
+        evidence_json = json.dumps(evidence_snapshot or {}, ensure_ascii=False, default=str)
+
+        record_payload: Dict[str, Any] = {
+            "decision_id": decision_id,
+            "hypothesis_id": hypothesis_id,
+            "ticker": ticker_norm,
+            "canonical_id": canonical_id,
+            "decided_at": dec_dt.isoformat(),
+            "horizon_seconds": int(horizon_seconds),
+            "target_time": tgt_dt.isoformat(),
+            "decision_mode": decision_mode,
+            "model_or_rule_id": model_or_rule_id,
+            "baseline_price": base_px,
+            "predicted_direction": str(predicted_direction).upper(),
+            "predicted_delta_pct": delta_pct,
+            "predicted_price": pred_px,
+            "raw_probability": float(raw_probability),
+            "calibrated_probability": float(calibrated_probability),
+            "calibration_bias_applied": float(calibration_bias_applied),
+            "action_signal": str(action_signal or "HOLD").upper(),
+            "signal_reason": str(signal_reason or ""),
+            "matched_headlines_count": int(matched_headlines_count),
+            "avg_sentiment_score": float(avg_sentiment_score) if avg_sentiment_score is not None else None,
+            "used_fallback_quote": 1 if used_fallback_quote else 0,
+            "used_fallback_news": 1 if used_fallback_news else 0,
+            "evidence_snapshot_json": evidence_json,
+            "status": "PENDING",
+        }
+
+        if self.deduplicate_same_day:
+            if not self.overwrite_pending_same_day:
+                day_str = extract_utc_day(dec_dt)
+                same_day_row = self._conn.execute(
+                    """
+                    SELECT decision_id
+                    FROM decision_records
+                    WHERE substr(decided_at, 1, 10) = ? AND UPPER(ticker) = ?
+                    ORDER BY decided_at DESC, rowid DESC
+                    LIMIT 1
+                    """,
+                    (day_str, ticker_norm),
+                ).fetchone()
+                if same_day_row is not None:
+                    self.last_record_action = "skipped_same_day_pending"
+                    return str(same_day_row["decision_id"])
+
+            allow_ov = (
+                (not self.protect_verified_rows)
+                if allow_overwrite_verified is None
+                else bool(allow_overwrite_verified)
+            )
+            action, saved_id = upsert_decision_record_by_day_ticker(
+                self._conn,
+                record_payload,
+                allow_overwrite_verified=allow_ov,
+            )
+            self.last_record_action = action
+            return saved_id
 
         with self._conn:
             self._conn.execute(
@@ -185,31 +454,32 @@ class DecisionJournalStore:
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
                 """,
                 (
-                    decision_id,
-                    hypothesis_id,
-                    ticker,
-                    canonical_id,
-                    dec_dt.isoformat(),
-                    int(horizon_seconds),
-                    tgt_dt.isoformat(),
-                    decision_mode,
-                    model_or_rule_id,
-                    base_px,
-                    str(predicted_direction).upper(),
-                    delta_pct,
-                    pred_px,
-                    float(raw_probability),
-                    float(calibrated_probability),
-                    float(calibration_bias_applied),
-                    str(action_signal or "HOLD").upper(),
-                    str(signal_reason or ""),
-                    int(matched_headlines_count),
-                    float(avg_sentiment_score) if avg_sentiment_score is not None else None,
-                    1 if used_fallback_quote else 0,
-                    1 if used_fallback_news else 0,
-                    json.dumps(evidence_snapshot or {}, ensure_ascii=False, default=str),
+                    record_payload["decision_id"],
+                    record_payload["hypothesis_id"],
+                    record_payload["ticker"],
+                    record_payload["canonical_id"],
+                    record_payload["decided_at"],
+                    record_payload["horizon_seconds"],
+                    record_payload["target_time"],
+                    record_payload["decision_mode"],
+                    record_payload["model_or_rule_id"],
+                    record_payload["baseline_price"],
+                    record_payload["predicted_direction"],
+                    record_payload["predicted_delta_pct"],
+                    record_payload["predicted_price"],
+                    record_payload["raw_probability"],
+                    record_payload["calibrated_probability"],
+                    record_payload["calibration_bias_applied"],
+                    record_payload["action_signal"],
+                    record_payload["signal_reason"],
+                    record_payload["matched_headlines_count"],
+                    record_payload["avg_sentiment_score"],
+                    record_payload["used_fallback_quote"],
+                    record_payload["used_fallback_news"],
+                    record_payload["evidence_snapshot_json"],
                 ),
             )
+        self.last_record_action = "inserted"
         return decision_id
 
     def record_outcome(
@@ -229,7 +499,7 @@ class DecisionJournalStore:
     ) -> Optional[str]:
         """
         EN: Attaches a verified outcome to the decision matching hypothesis_id and computes signal return.
-        DE: Verknüpft das Verifikationsergebnis mit der Entscheidung zur hypothesis_id und berechnet den Signal-Return.
+        DE: Verknuepft das Verifikationsergebnis mit der Entscheidung zur hypothesis_id und berechnet den Signal-Return.
         """
         row = self._conn.execute(
             "SELECT * FROM decision_records WHERE hypothesis_id = ?",
@@ -338,7 +608,7 @@ class DecisionJournalStore:
     ) -> List[Dict[str, Any]]:
         """
         EN: Returns joined decision and outcome rows filtered by optional date window and ticker.
-        DE: Liefert verknüpfte Entscheidungs- und Ergebnisdatensätze für Zeitraum und optionalen Ticker.
+        DE: Liefert verknuepfte Entscheidungs- und Ergebnisdatensaetze fuer Zeitraum und optionalen Ticker.
         """
         sql = """
             SELECT
@@ -360,8 +630,8 @@ class DecisionJournalStore:
         """
         params: List[Any] = []
         if ticker:
-            sql += " AND r.ticker = ?"
-            params.append(ticker)
+            sql += " AND UPPER(r.ticker) = UPPER(?)"
+            params.append(str(ticker).strip())
         rows = self._conn.execute(sql + " ORDER BY r.decided_at ASC", params).fetchall()
 
         start_norm = _parse_dt(start_dt)
