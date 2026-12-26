@@ -1,13 +1,19 @@
 # File: src/wirtschaft_analyzer/pipeline.py
-# Version: 0.6.0 | Release Date: 2026-12-14
+# Version: 0.6.2 | Release Date: 2026-12-26
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Closed-loop market pipeline with :memory: SQLite mode, RAM news index, Top-K batch ranking, and snapshots.
-# DE: Geschlossene Markt-Pipeline mit :memory:-SQLite-Modus, RAM-News-Index, Top-K-Batch-Ranking und Snapshots.
+# EN: Closed-loop market pipeline with v0.6.2 EntityNode news index (bisect O(log N + K)),
+#     48h primary / 96h weekend-fallback news window, exponential time-decay diagnostics (H=24h),
+#     journal_policy forwarding, and TemporalEventGraph cache hook.
+# DE: Geschlossene Markt-Pipeline mit v0.6.2-EntityNode-News-Index (bisect O(log N + K)),
+#     48h-Primaer- / 96h-Wochenend-Fallback-Fenster, exponentiellem Time-Decay (H=24h),
+#     journal_policy-Weiterleitung und TemporalEventGraph-Cache-Hook.
 
 from __future__ import annotations
 
+import bisect
 import json
+import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -33,7 +39,7 @@ from pycognition.verification import (
 
 from wirtschaft_analyzer.feed_collector import MarketFeedCollector
 from wirtschaft_analyzer.healing import FeedSelfHealingService
-from wirtschaft_analyzer.journal import DecisionJournalStore
+from wirtschaft_analyzer.journal import DEFAULT_PARTIAL_INDEX_SINCE, DecisionJournalStore
 from wirtschaft_analyzer.models import FeedDiagnostic, InstrumentConfig, NewsEvent, QuoteTick
 from wirtschaft_analyzer.reconciliation_engine import SkillReconciliationManager
 from wirtschaft_analyzer.retrospective import MonthlyRetrospectiveAnalyzer, MonthlyRetrospectiveReport
@@ -47,12 +53,365 @@ from wirtschaft_analyzer.strategy_signals import (
     StrategySignalEngine,
     load_strategy_config,
 )
+from wirtschaft_analyzer.v062_patch_kit import install_temporal_graph_news_index
+
+VERSION = "0.6.2"
+RELEASE_DATE = "2026-12-26"
+_UNTAGGED_BUCKET = "__ALL__"
+
+__all__ = [
+    "VERSION",
+    "RELEASE_DATE",
+    "EntityNodeNewsIndex",
+    "MarketForecastPipeline",
+]
+
+
+def _ensure_utc(value: Any) -> Optional[datetime]:
+    """
+    EN: Parses a datetime or ISO string (including trailing 'Z') into a UTC-aware datetime.
+    DE: Parst ein datetime oder einen ISO-String (inkl. 'Z') in ein UTC-bewusstes datetime.
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(raw)
+        except ValueError:
+            return None
+        return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    return None
+
+
+def _safe_float(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+def _resolve_journal_policy_kwargs(raw_cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    EN: Extracts supported v0.6.2 journal_policy keys for DecisionJournalStore initialization.
+    DE: Liest unterstuetzte v0.6.2-journal_policy-Schluessel fuer DecisionJournalStore aus.
+    """
+    jp = raw_cfg.get("journal_policy") if isinstance(raw_cfg.get("journal_policy"), dict) else {}
+    return {
+        "deduplicate_same_day": bool(jp.get("deduplicate_same_day", True)),
+        "overwrite_pending_same_day": bool(jp.get("overwrite_pending_same_day", True)),
+        "protect_verified_rows": bool(jp.get("protect_verified_rows", True)),
+        "enforce_day_ticker_unique_index": bool(jp.get("enforce_day_ticker_unique_index", False)),
+        "partial_unique_index_since": str(jp.get("partial_unique_index_since") or DEFAULT_PARTIAL_INDEX_SINCE),
+    }
+
+
+def _resolve_news_policy(raw_cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    EN: Resolves news freshness window (48h primary / 96h weekend fallback) and time-decay
+        half-life (24h) settings from optional news_policy / time_decay / forecasting blocks.
+    DE: Loest Nachrichten-Zeitfenster (48h primaer / 96h Wochenend-Fallback) und Halbwertszeit
+        (24h) aus optionalen news_policy-/time_decay-/forecasting-Abschnitten auf.
+    """
+    np_cfg = raw_cfg.get("news_policy") if isinstance(raw_cfg.get("news_policy"), dict) else {}
+    td_cfg = raw_cfg.get("time_decay") if isinstance(raw_cfg.get("time_decay"), dict) else {}
+    fc_cfg = raw_cfg.get("forecasting") if isinstance(raw_cfg.get("forecasting"), dict) else {}
+    sp_cfg = raw_cfg.get("signal_policy") if isinstance(raw_cfg.get("signal_policy"), dict) else {}
+
+    def _pick(*keys_and_sources: Tuple[Dict[str, Any], str], default: Any) -> Any:
+        for src, key in keys_and_sources:
+            if key in src and src[key] is not None:
+                return src[key]
+        return default
+
+    enable_window = bool(
+        _pick(
+            (np_cfg, "enable_time_decay_window"),
+            (td_cfg, "enabled"),
+            (fc_cfg, "enable_time_decay_window"),
+            default=True,
+        )
+    )
+    primary_hours = max(
+        1.0,
+        float(
+            _pick(
+                (np_cfg, "news_window_hours"),
+                (np_cfg, "primary_window_hours"),
+                (np_cfg, "max_news_age_hours"),
+                (td_cfg, "primary_window_hours"),
+                (td_cfg, "window_hours"),
+                (fc_cfg, "news_window_hours"),
+                default=48.0,
+            )
+        ),
+    )
+    fallback_hours = max(
+        primary_hours,
+        float(
+            _pick(
+                (np_cfg, "weekend_fallback_hours"),
+                (np_cfg, "fallback_window_hours"),
+                (td_cfg, "weekend_fallback_hours"),
+                (fc_cfg, "weekend_fallback_hours"),
+                default=96.0,
+            )
+        ),
+    )
+    half_life_hours = max(
+        1.0,
+        float(
+            _pick(
+                (np_cfg, "half_life_hours"),
+                (np_cfg, "time_decay_half_life_hours"),
+                (td_cfg, "half_life_hours"),
+                (fc_cfg, "news_half_life_hours"),
+                default=24.0,
+            )
+        ),
+    )
+    min_hl = max(
+        1,
+        int(
+            _pick(
+                (np_cfg, "min_headlines_before_fallback"),
+                (td_cfg, "min_headlines_before_fallback"),
+                (sp_cfg, "min_matched_headlines"),
+                (fc_cfg, "min_matched_headlines_for_directional"),
+                default=3,
+            )
+        ),
+    )
+    raw_cap = _pick(
+        (np_cfg, "max_headlines_per_ticker"),
+        (td_cfg, "max_headlines_per_ticker"),
+        default=None,
+    )
+    max_cap = int(raw_cap) if raw_cap is not None and int(raw_cap) > 0 else None
+
+    return {
+        "enable_time_decay_window": enable_window,
+        "news_window_hours": primary_hours,
+        "weekend_fallback_hours": fallback_hours,
+        "half_life_hours": half_life_hours,
+        "min_headlines_before_fallback": min_hl,
+        "max_headlines_per_ticker": max_cap,
+    }
+
+
+class EntityNodeNewsIndex:
+    """
+    EN: In-memory EntityNode-aware news index supporting canonical_id, nested attributes
+        (matched_ticker/ticker/published_at/sentiment_score), last_seen/first_seen fallback
+        timestamps, untagged '__ALL__' items, and O(log N + K) bisect window queries.
+    DE: RAM-News-Index fuer EntityNode mit canonical_id, verschachtelten attributes
+        (matched_ticker/ticker/published_at/sentiment_score), last_seen/first_seen-Fallback,
+        unmarkierten '__ALL__'-Eintraegen und O(log N + K)-bisect-Zeitfensterabfragen.
+    """
+
+    def __init__(self) -> None:
+        self._entries_by_ticker: Dict[str, List[Tuple[datetime, str, Optional[float]]]] = {}
+        self._times_by_ticker: Dict[str, List[datetime]] = {}
+        self._dirty_tickers: Set[str] = set()
+        self._seen_keys: Set[str] = set()
+        self.compat_index: Dict[str, List[Tuple[datetime, str]]] = {}
+
+    def clear(self) -> None:
+        self._entries_by_ticker.clear()
+        self._times_by_ticker.clear()
+        self._dirty_tickers.clear()
+        self._seen_keys.clear()
+        self.compat_index.clear()
+
+    def add(
+        self,
+        ticker: Optional[str],
+        published_at: datetime,
+        canonical_id: str,
+        sentiment_score: Optional[float] = None,
+    ) -> bool:
+        cid = str(canonical_id or "").strip()
+        ts_utc = _ensure_utc(published_at)
+        if not cid or ts_utc is None:
+            return False
+        bucket = str(ticker or "").strip().upper() or _UNTAGGED_BUCKET
+        dedup_key = f"{bucket}:{cid}"
+        if dedup_key in self._seen_keys:
+            return False
+        self._seen_keys.add(dedup_key)
+        sent = _safe_float(sentiment_score)
+        self._entries_by_ticker.setdefault(bucket, []).append((ts_utc, cid, sent))
+        self._dirty_tickers.add(bucket)
+        self.compat_index.setdefault(bucket, []).append((ts_utc, cid))
+        return True
+
+    def rebuild_from_nodes(self, nodes: Any) -> int:
+        self.clear()
+        count = 0
+        for node in nodes:
+            attrs = getattr(node, "attributes", None)
+            if not isinstance(attrs, dict) or "sentiment_score" not in attrs:
+                continue
+            cid = str(getattr(node, "canonical_id", None) or getattr(node, "node_id", None) or "").strip()
+            if not cid:
+                continue
+            tkr = str(
+                attrs.get("matched_ticker")
+                or attrs.get("ticker")
+                or getattr(node, "ticker", None)
+                or ""
+            ).strip().upper()
+            ts_utc = (
+                _ensure_utc(attrs.get("published_at"))
+                or _ensure_utc(getattr(node, "last_seen", None))
+                or _ensure_utc(getattr(node, "first_seen", None))
+            )
+            if ts_utc is None:
+                continue
+            if self.add(tkr or _UNTAGGED_BUCKET, ts_utc, cid, attrs.get("sentiment_score")):
+                count += 1
+        for bucket in list(self._entries_by_ticker.keys()):
+            self._ensure_sorted(bucket)
+        return count
+
+    def _ensure_sorted(self, bucket: str) -> None:
+        if bucket not in self._dirty_tickers:
+            return
+        entries = self._entries_by_ticker.get(bucket, [])
+        entries.sort(key=lambda item: (item[0], item[1]))
+        self._times_by_ticker[bucket] = [item[0] for item in entries]
+        self.compat_index[bucket] = [(item[0], item[1]) for item in entries]
+        self._dirty_tickers.discard(bucket)
+
+    def _slice_bucket(
+        self,
+        bucket: str,
+        cutoff_utc: datetime,
+        ref_utc: datetime,
+    ) -> List[Tuple[datetime, str, Optional[float]]]:
+        entries = self._entries_by_ticker.get(bucket)
+        if not entries:
+            return []
+        self._ensure_sorted(bucket)
+        times = self._times_by_ticker[bucket]
+        lo = bisect.bisect_left(times, cutoff_utc)
+        hi = bisect.bisect_right(times, ref_utc)
+        return entries[lo:hi]
+
+    def _collect_window(
+        self,
+        ticker_up: str,
+        cutoff_utc: datetime,
+        ref_utc: datetime,
+    ) -> List[Tuple[datetime, str, Optional[float]]]:
+        combined = self._slice_bucket(ticker_up, cutoff_utc, ref_utc)
+        untagged = self._slice_bucket(_UNTAGGED_BUCKET, cutoff_utc, ref_utc)
+        if not untagged:
+            return combined
+        merged: Dict[str, Tuple[datetime, str, Optional[float]]] = {}
+        for item in combined + untagged:
+            prev = merged.get(item[1])
+            if prev is None or item[0] >= prev[0]:
+                merged[item[1]] = item
+        return list(merged.values())
+
+    def query_with_decay(
+        self,
+        ticker: str,
+        reference_time: datetime,
+        *,
+        primary_window_hours: float = 48.0,
+        weekend_fallback_hours: float = 96.0,
+        half_life_hours: float = 24.0,
+        min_headlines_before_fallback: int = 3,
+        max_headlines: Optional[int] = None,
+        allow_weekend_fallback: bool = True,
+    ) -> Tuple[List[str], Dict[str, Any]]:
+        """
+        EN: Returns newest-first canonical_ids within primary_window_hours, expanding to
+            weekend_fallback_hours when fewer than min_headlines_before_fallback match,
+            along with exponential time-decay sentiment diagnostics.
+        DE: Liefert canonical_ids (neueste zuerst) im primaeren Zeitfenster; erweitert auf
+            weekend_fallback_hours bei zu wenigen Schlagzeilen und berechnet Time-Decay-Metriken.
+        """
+        t_up = str(ticker or "").strip().upper()
+        ref_utc = _ensure_utc(reference_time) or datetime.now(timezone.utc)
+        primary_h = max(1.0, float(primary_window_hours))
+        fallback_h = max(primary_h, float(weekend_fallback_hours))
+        half_life_h = max(1.0, float(half_life_hours))
+        min_hl = max(1, int(min_headlines_before_fallback))
+
+        primary_cutoff = ref_utc - timedelta(hours=primary_h)
+        hits = self._collect_window(t_up, primary_cutoff, ref_utc)
+        window_used = primary_h
+        used_weekend_fallback = False
+
+        if allow_weekend_fallback and fallback_h > primary_h and len(hits) < min_hl:
+            fallback_cutoff = ref_utc - timedelta(hours=fallback_h)
+            hits = self._collect_window(t_up, fallback_cutoff, ref_utc)
+            window_used = fallback_h
+            used_weekend_fallback = True
+
+        # Sort newest first so optional headline caps retain freshest items.
+        hits.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        raw_count = len(hits)
+        if max_headlines is not None and max_headlines > 0:
+            hits = hits[: int(max_headlines)]
+
+        fresh_24h_cutoff = ref_utc - timedelta(hours=24.0)
+        fresh_24h_count = 0
+        raw_sent_sum = 0.0
+        raw_sent_cnt = 0
+        decayed_num = 0.0
+        decayed_den = 0.0
+
+        for ts_utc, _cid, sent in hits:
+            if ts_utc >= fresh_24h_cutoff:
+                fresh_24h_count += 1
+            if sent is None:
+                continue
+            age_h = max(0.0, (ref_utc - ts_utc).total_seconds() / 3600.0)
+            weight = math.pow(0.5, age_h / half_life_h)
+            raw_sent_sum += sent
+            raw_sent_cnt += 1
+            decayed_num += sent * weight
+            decayed_den += weight
+
+        raw_avg = (raw_sent_sum / raw_sent_cnt) if raw_sent_cnt > 0 else None
+        decayed_avg = (decayed_num / decayed_den) if decayed_den > 0.0 else None
+
+        stats: Dict[str, Any] = {
+            "ticker": t_up,
+            "window_hours_used": round(window_used, 2),
+            "primary_window_hours": round(primary_h, 2),
+            "weekend_fallback_hours": round(fallback_h, 2),
+            "used_weekend_fallback": used_weekend_fallback,
+            "half_life_hours": round(half_life_h, 2),
+            "raw_count": raw_count,
+            "selected_count": len(hits),
+            "fresh_24h_count": fresh_24h_count,
+            "effective_weight_sum": round(decayed_den, 4),
+            "raw_avg_sentiment": round(raw_avg, 4) if raw_avg is not None else None,
+            "decayed_avg_sentiment": round(decayed_avg, 4) if decayed_avg is not None else None,
+        }
+        return [item[1] for item in hits], stats
 
 
 class MarketForecastPipeline:
     """
-    EN: Closed-loop orchestrator supporting disk SQLite, :memory: RAM mode, and checkpoint snapshots.
-    DE: Geschlossener Orchestrator mit Datei-SQLite, :memory:-RAM-Modus und Checkpoint-Snapshots.
+    EN: Closed-loop orchestrator supporting disk SQLite, :memory: RAM mode, checkpoint snapshots,
+        v0.6.2 same-day journal upsert policy, EntityNode news index, and 48h/96h time-decay windowing.
+    DE: Geschlossener Orchestrator mit Datei-SQLite, :memory:-RAM-Modus, Checkpoint-Snapshots,
+        v0.6.2-Journal-Policy, EntityNode-News-Index und 48h/96h-Time-Decay-Zeitfenster.
     """
 
     DEFAULT_SYSTEM1_SKILL_ID = "sys1_market_signal_skill"
@@ -81,18 +440,33 @@ class MarketForecastPipeline:
         self.enable_calibration = enable_calibration
         self.enable_self_healing = enable_self_healing
 
+        self.news_policy: Dict[str, Any] = _resolve_news_policy(self.strategy_config.raw)
+        self.news_window_hours: float = float(self.news_policy["news_window_hours"])
+        self.weekend_fallback_hours: float = float(self.news_policy["weekend_fallback_hours"])
+        self.news_half_life_hours: float = float(self.news_policy["half_life_hours"])
+        self.min_headlines_before_fallback: int = int(self.news_policy["min_headlines_before_fallback"])
+        self.max_headlines_per_ticker: Optional[int] = self.news_policy["max_headlines_per_ticker"]
+        self.enable_time_decay_window: bool = bool(self.news_policy["enable_time_decay_window"])
+        self.last_news_window_stats: Dict[str, Dict[str, Any]] = {}
+
         graph_db: Path | str = ":memory:" if self.in_memory else (self.data_dir / "temporal_graph.db")
         alias_db: Path | str = ":memory:" if self.in_memory else (self.data_dir / "alias_memory.db")
         hyp_db: Path | str = ":memory:" if self.in_memory else (self.data_dir / "hypotheses.db")
         ver_db: Path | str = ":memory:" if self.in_memory else (self.data_dir / "verification.db")
         journal_db: Path | str = ":memory:" if self.in_memory else (self.data_dir / "decision_journal.db")
 
+        # EN: Install mutation-invalidated list_nodes() cache hook on TemporalEventGraph once.
+        # DE: Mutations-invalidierten list_nodes()-Cache-Hook einmalig auf TemporalEventGraph setzen.
+        install_temporal_graph_news_index(TemporalEventGraph)
+
         self.graph = TemporalEventGraph(graph_db)
         self.alias_store = AliasMemoryStore(alias_db)
         self.resolver = NeuroSymbolicEntityResolver(alias_store=self.alias_store)
         self.hypothesis_store = HypothesisStore(hyp_db)
         self.evaluator = HypothesisEvaluator(graph=self.graph, hypothesis_store=self.hypothesis_store, db_path=ver_db)
-        self.journal = DecisionJournalStore(journal_db)
+        self.journal_policy_kwargs: Dict[str, Any] = _resolve_journal_policy_kwargs(self.strategy_config.raw)
+        self.journal = DecisionJournalStore(journal_db, **self.journal_policy_kwargs)
+
         retro_sub = str((self.strategy_config.raw.get("retrospective") or {}).get("reports_subdir", "retrospectives"))
         self.retrospective = MonthlyRetrospectiveAnalyzer(journal=self.journal, reports_dir=self.data_dir / retro_sub)
         self.rule_synthesizer = System2RuleSynthesizer(
@@ -106,7 +480,11 @@ class MarketForecastPipeline:
         self.root_cause = RootCauseAnalyzer()
         self.self_healing = FeedSelfHealingService() if enable_self_healing else None
         self.semantic_predictor = DeepSeekSemanticPredictor() if enable_semantic_predictor else None
-        sem_fn = self.semantic_predictor.predict_semantic if (self.semantic_predictor and self.semantic_predictor.api_key) else None
+        sem_fn = (
+            self.semantic_predictor.predict_semantic
+            if (self.semantic_predictor and self.semantic_predictor.api_key)
+            else None
+        )
         self.predictor = NeuroSymbolicPredictor(
             graph=self.graph,
             hypothesis_store=self.hypothesis_store,
@@ -122,22 +500,34 @@ class MarketForecastPipeline:
         self._latest_price_by_ticker: Dict[str, float] = {}
         self._fallback_used_by_ticker: Dict[str, Dict[str, bool]] = {}
         self._cached_fallback_urls: Dict[Tuple[str, str], str] = {}
-        self._ticker_news_index: Dict[str, List[Tuple[datetime, str]]] = {}
-        self._indexed_news_cids: Set[str] = set()
+
+        self.news_index = EntityNodeNewsIndex()
+        self._ticker_news_index: Dict[str, List[Tuple[datetime, str]]] = self.news_index.compat_index
+        self._indexed_news_cids: Set[str] = self.news_index._seen_keys
         self._news_index_populated: bool = False
 
         self.feed_collector = MarketFeedCollector(
-            instruments=self.instruments, graph=self.graph, resolver=self.resolver,
-            self_healing=self.self_healing, enable_self_healing=self.enable_self_healing,
-            ticker_to_canonical=self._ticker_to_canonical, canonical_to_ticker=self._canonical_to_ticker,
-            latest_price_by_ticker=self._latest_price_by_ticker, fallback_used_by_ticker=self._fallback_used_by_ticker,
+            instruments=self.instruments,
+            graph=self.graph,
+            resolver=self.resolver,
+            self_healing=self.self_healing,
+            enable_self_healing=self.enable_self_healing,
+            ticker_to_canonical=self._ticker_to_canonical,
+            canonical_to_ticker=self._canonical_to_ticker,
+            latest_price_by_ticker=self._latest_price_by_ticker,
+            fallback_used_by_ticker=self._fallback_used_by_ticker,
             cached_fallback_urls=self._cached_fallback_urls,
         )
         self.reconciler = SkillReconciliationManager(
-            graph=self.graph, journal=self.journal, skill_registry=self.skill_registry,
-            skill_evolution=self.skill_evolution, signal_engine=self.signal_engine,
-            default_skill_id=self.DEFAULT_SYSTEM1_SKILL_ID, canonical_to_ticker=self._canonical_to_ticker,
-            latest_price_by_ticker=self._latest_price_by_ticker, fallback_used_by_ticker=self._fallback_used_by_ticker,
+            graph=self.graph,
+            journal=self.journal,
+            skill_registry=self.skill_registry,
+            skill_evolution=self.skill_evolution,
+            signal_engine=self.signal_engine,
+            default_skill_id=self.DEFAULT_SYSTEM1_SKILL_ID,
+            canonical_to_ticker=self._canonical_to_ticker,
+            latest_price_by_ticker=self._latest_price_by_ticker,
+            fallback_used_by_ticker=self._fallback_used_by_ticker,
             cached_fallback_urls=self._cached_fallback_urls,
         )
         self.last_signals = self.reconciler.last_signals
@@ -187,17 +577,28 @@ class MarketForecastPipeline:
         raw = json.loads(Path(config_path).read_text(encoding="utf-8"))
         items = [InstrumentConfig.model_validate(item) for item in raw.get("instruments", [])]
         horizon = int(raw.get("default_horizon_seconds") or forecast_cfg.get("default_horizon_seconds") or 3600)
-        use_sem = bool(forecast_cfg.get("enable_semantic_predictor", True)) if enable_semantic_predictor is None else enable_semantic_predictor
+        use_sem = (
+            bool(forecast_cfg.get("enable_semantic_predictor", True))
+            if enable_semantic_predictor is None
+            else enable_semantic_predictor
+        )
         use_cal = bool(calib_cfg.get("enabled", True)) if enable_calibration is None else enable_calibration
         use_heal = bool(heal_cfg.get("enabled", True)) if enable_self_healing is None else enable_self_healing
 
         pipe = cls(
-            instruments=items, data_dir=data_dir, default_horizon_seconds=horizon,
-            enable_semantic_predictor=use_sem, enable_calibration=use_cal, enable_self_healing=use_heal,
-            strategy_config=strat_cfg, strategy_config_path=resolved_strat_path, in_memory=in_memory,
+            instruments=items,
+            data_dir=data_dir,
+            default_horizon_seconds=horizon,
+            enable_semantic_predictor=use_sem,
+            enable_calibration=use_cal,
+            enable_self_healing=use_heal,
+            strategy_config=strat_cfg,
+            strategy_config_path=resolved_strat_path,
+            in_memory=in_memory,
         )
         pipe.calibrator = ProbabilityCalibrator(
-            min_samples=int(calib_cfg.get("min_samples", 3)), learning_rate=float(calib_cfg.get("learning_rate", 0.35))
+            min_samples=int(calib_cfg.get("min_samples", 3)),
+            learning_rate=float(calib_cfg.get("learning_rate", 0.35)),
         )
         return pipe
 
@@ -228,32 +629,21 @@ class MarketForecastPipeline:
             self.rebuild_news_index_from_graph()
         return meta
 
-    def rebuild_news_index_from_graph(self) -> None:
-        self._ticker_news_index.clear()
-        self._indexed_news_cids.clear()
-        for node in self.graph.list_nodes():
-            attrs = node.attributes if isinstance(node.attributes, dict) else {}
-            if "sentiment_score" not in attrs:
-                continue
-            tkr = str(attrs.get("matched_ticker") or attrs.get("ticker") or "").strip().upper()
-            raw_pub = attrs.get("published_at")
-            if tkr and isinstance(raw_pub, str) and raw_pub.strip():
-                try:
-                    self.register_news_index(tkr, datetime.fromisoformat(raw_pub.strip()), node.canonical_id)
-                except ValueError:
-                    continue
-
-    def register_news_index(self, ticker: str, published_at: datetime, canonical_id: str) -> None:
-        t_up = str(ticker or "").strip().upper()
-        if not t_up or not canonical_id:
-            return
+    def rebuild_news_index_from_graph(self) -> int:
+        indexed_count = self.news_index.rebuild_from_nodes(self.graph.list_nodes())
         self._news_index_populated = True
-        dedup_key = f"{t_up}:{canonical_id}"
-        if dedup_key in self._indexed_news_cids:
-            return
-        self._indexed_news_cids.add(dedup_key)
-        ts_utc = published_at.astimezone(timezone.utc) if published_at.tzinfo else published_at.replace(tzinfo=timezone.utc)
-        self._ticker_news_index.setdefault(t_up, []).append((ts_utc, canonical_id))
+        return indexed_count
+
+    def register_news_index(
+        self,
+        ticker: str,
+        published_at: datetime,
+        canonical_id: str,
+        sentiment_score: Optional[float] = None,
+    ) -> None:
+        added = self.news_index.add(ticker, published_at, canonical_id, sentiment_score=sentiment_score)
+        if added or (ticker and canonical_id):
+            self._news_index_populated = True
 
     def register_system1_skill(self, **kwargs: Any) -> SkillVersionRecord:
         return self.reconciler.register_system1_skill(**kwargs)
@@ -280,6 +670,19 @@ class MarketForecastPipeline:
             self.hypothesis_store.save(calibrated)
         return calibrated
 
+    def _attach_time_decay_metadata(self, hyp: Hypothesis, decay_stats: Dict[str, Any]) -> Hypothesis:
+        existing_meta = getattr(hyp, "metadata", None)
+        if not isinstance(existing_meta, dict) or not decay_stats:
+            return hyp
+        updated_meta = dict(existing_meta)
+        updated_meta["time_decay"] = dict(decay_stats)
+        try:
+            updated_hyp = hyp.model_copy(update={"metadata": updated_meta})
+            self.hypothesis_store.save(updated_hyp)
+            return updated_hyp
+        except Exception:
+            return hyp
+
     def _mark_fallback_used(self, ticker: str, feed_kind: str) -> None:
         self.feed_collector.mark_fallback_used(ticker, feed_kind)
 
@@ -289,10 +692,19 @@ class MarketForecastPipeline:
     def _cache_fallback(self, ticker: str, feed_kind: str, fallback_url: str) -> None:
         self.feed_collector.cache_fallback(ticker, feed_kind, fallback_url)
 
-    async def _fetch_quote_with_fallback_parsers(self, ticker: str, url: str, client: httpx.AsyncClient) -> Tuple[Optional[QuoteTick], FeedDiagnostic]:
+    async def _fetch_quote_with_fallback_parsers(
+        self, ticker: str, url: str, client: httpx.AsyncClient
+    ) -> Tuple[Optional[QuoteTick], FeedDiagnostic]:
         return await self.feed_collector.fetch_quote_with_fallback_parsers(ticker, url, client)
 
-    async def _heal_failed_feed(self, inst: InstrumentConfig, kind: str, url: str, diag: FeedDiagnostic, client: Optional[httpx.AsyncClient] = None) -> Optional[Dict[str, Any]]:
+    async def _heal_failed_feed(
+        self,
+        inst: InstrumentConfig,
+        kind: str,
+        url: str,
+        diag: FeedDiagnostic,
+        client: Optional[httpx.AsyncClient] = None,
+    ) -> Optional[Dict[str, Any]]:
         self.feed_collector.self_healing = self.self_healing
         self.feed_collector.enable_self_healing = self.enable_self_healing
         return await self.feed_collector.heal_failed_feed(inst, kind, url, diag, client=client)
@@ -303,59 +715,97 @@ class MarketForecastPipeline:
     async def ingest_news(self, event: NewsEvent) -> str:
         cid = await self.feed_collector.ingest_news(event)
         tkr = getattr(event, "matched_ticker", None) or getattr(event, "ticker", None)
-        vt = getattr(event, "valid_time", None) or datetime.now(timezone.utc)
+        vt = getattr(event, "valid_time", None) or getattr(event, "published_at", None) or datetime.now(timezone.utc)
+        sent = getattr(event, "sentiment_score", None)
         if tkr:
-            self.register_news_index(str(tkr), vt, cid)
+            self.register_news_index(str(tkr), vt, cid, sentiment_score=sent)
         return cid
 
     async def collect_live_cycle(self) -> Dict[str, int]:
         self.feed_collector.self_healing = self.self_healing
         self.feed_collector.enable_self_healing = self.enable_self_healing
         self._news_index_populated = False
-        return await self.feed_collector.collect_live_cycle()
+        stats = await self.feed_collector.collect_live_cycle()
+        # EN: Build the RAM EntityNode news index once instead of scanning SQLite per ticker.
+        # DE: RAM-EntityNode-News-Index einmalig aufbauen statt SQLite pro Ticker zu scannen.
+        self.rebuild_news_index_from_graph()
+        return stats
 
-    def _select_ticker_news_ids(self, ticker: str, reference_time: datetime, lookback_days: int = 7) -> List[str]:
-        t_up = ticker.upper()
-        ref_utc = reference_time.astimezone(timezone.utc) if reference_time.tzinfo else reference_time.replace(tzinfo=timezone.utc)
-        cutoff = ref_utc - timedelta(days=max(1, int(lookback_days)))
-        if self._news_index_populated:
-            return [cid for ts, cid in self._ticker_news_index.get(t_up, []) if cutoff <= ts <= ref_utc]
+    def _select_ticker_news_with_stats(
+        self,
+        ticker: str,
+        reference_time: datetime,
+        lookback_days: int = 7,
+        *,
+        window_hours: Optional[float] = None,
+        allow_weekend_fallback: bool = True,
+    ) -> Tuple[List[str], Dict[str, Any]]:
+        t_up = str(ticker or "").strip().upper()
+        ref_utc = _ensure_utc(reference_time) or datetime.now(timezone.utc)
+        if not self._news_index_populated:
+            self.rebuild_news_index_from_graph()
 
-        selected: List[str] = []
-        for node in self.graph.list_nodes():
-            attrs = node.attributes if isinstance(node.attributes, dict) else {}
-            if "sentiment_score" not in attrs:
-                continue
-            matched = str(attrs.get("matched_ticker") or attrs.get("ticker") or "").strip().upper()
-            if matched and matched != t_up:
-                continue
-            raw_pub = attrs.get("published_at")
-            ts: Optional[datetime] = None
-            if isinstance(raw_pub, str) and raw_pub.strip():
-                try:
-                    dt_p = datetime.fromisoformat(raw_pub.strip())
-                    ts = dt_p.astimezone(timezone.utc) if dt_p.tzinfo else dt_p.replace(tzinfo=timezone.utc)
-                except ValueError:
-                    ts = None
-            if ts is not None and (ts < cutoff or ts > ref_utc):
-                continue
-            selected.append(node.canonical_id)
-        return selected
+        max_lookback_h = max(1.0, float(lookback_days) * 24.0)
+        if self.enable_time_decay_window:
+            req_primary = float(window_hours) if window_hours is not None else self.news_window_hours
+            primary_h = min(max(1.0, req_primary), max_lookback_h)
+            fallback_h = min(max(primary_h, self.weekend_fallback_hours), max_lookback_h)
+        else:
+            primary_h = max_lookback_h
+            fallback_h = max_lookback_h
 
-    async def generate_hypotheses(self, horizon_seconds: Optional[int] = None, reference_time: Optional[datetime] = None) -> List[Hypothesis]:
+        cids, stats = self.news_index.query_with_decay(
+            t_up,
+            ref_utc,
+            primary_window_hours=primary_h,
+            weekend_fallback_hours=fallback_h,
+            half_life_hours=self.news_half_life_hours,
+            min_headlines_before_fallback=self.min_headlines_before_fallback,
+            max_headlines=self.max_headlines_per_ticker,
+            allow_weekend_fallback=allow_weekend_fallback and self.enable_time_decay_window,
+        )
+        self.last_news_window_stats[t_up] = stats
+        return cids, stats
+
+    def _select_ticker_news_ids(
+        self,
+        ticker: str,
+        reference_time: datetime,
+        lookback_days: int = 7,
+        *,
+        window_hours: Optional[float] = None,
+        allow_weekend_fallback: bool = True,
+    ) -> List[str]:
+        cids, _stats = self._select_ticker_news_with_stats(
+            ticker,
+            reference_time,
+            lookback_days=lookback_days,
+            window_hours=window_hours,
+            allow_weekend_fallback=allow_weekend_fallback,
+        )
+        return cids
+
+    async def generate_hypotheses(
+        self, horizon_seconds: Optional[int] = None, reference_time: Optional[datetime] = None
+    ) -> List[Hypothesis]:
         h = int(horizon_seconds or self.default_horizon_seconds)
-        ref = reference_time or datetime.now(timezone.utc)
+        ref = _ensure_utc(reference_time) or datetime.now(timezone.utc)
         report = self.sync_calibration()
         created: List[Hypothesis] = []
         pending_decisions: List[Tuple[Hypothesis, float]] = []
         for tkr, cid in self._ticker_to_canonical.items():
-            ticker_news_ids = self._select_ticker_news_ids(tkr, ref, lookback_days=7)
+            ticker_news_ids, decay_stats = self._select_ticker_news_with_stats(tkr, ref, lookback_days=7)
             hyp = await self.predictor.predict(
-                target_canonical_id=cid, horizon_seconds=h, related_canonical_ids=ticker_news_ids, reference_time=ref, persist=True
+                target_canonical_id=cid,
+                horizon_seconds=h,
+                related_canonical_ids=ticker_news_ids,
+                reference_time=ref,
+                persist=True,
             )
             if hyp is not None:
                 raw_prob = float(getattr(hyp, "probability", 0.5) or 0.5)
                 final_hyp = self._apply_calibration_if_enabled(hyp, report)
+                final_hyp = self._attach_time_decay_metadata(final_hyp, decay_stats)
                 pending_decisions.append((final_hyp, raw_prob))
                 created.append(final_hyp)
         if pending_decisions:
@@ -367,16 +817,29 @@ class MarketForecastPipeline:
             )
         return created
 
-    async def run_closed_loop(self, horizon_seconds: Optional[int] = None, reference_time: Optional[datetime] = None, emit_new_hypotheses: bool = True) -> ClosedLoopCycleResult:
+    async def run_closed_loop(
+        self,
+        horizon_seconds: Optional[int] = None,
+        reference_time: Optional[datetime] = None,
+        emit_new_hypotheses: bool = True,
+    ) -> ClosedLoopCycleResult:
         h = int(horizon_seconds or self.default_horizon_seconds)
-        ref = reference_time or datetime.now(timezone.utc)
+        ref = _ensure_utc(reference_time) or datetime.now(timezone.utc)
         report = self.sync_calibration()
-        news_ids: List[str] = []
-        for tkr in self._ticker_to_canonical:
-            news_ids.extend(self._select_ticker_news_ids(tkr, ref, lookback_days=7))
+        merged_news_ids: Dict[str, None] = {}
+        stats_by_cid: Dict[str, Dict[str, Any]] = {}
+        for tkr, cid in self._ticker_to_canonical.items():
+            tkr_ids, decay_stats = self._select_ticker_news_with_stats(tkr, ref, lookback_days=7)
+            stats_by_cid[cid] = decay_stats
+            for nid in tkr_ids:
+                merged_news_ids[nid] = None
+
         result = await self.loop_orchestrator.run_cycle(
             target_canonical_ids=list(self._ticker_to_canonical.values()),
-            horizon_seconds=h, related_canonical_ids=news_ids, reference_time=ref, emit_new_hypotheses=emit_new_hypotheses,
+            horizon_seconds=h,
+            related_canonical_ids=list(merged_news_ids.keys()),
+            reference_time=ref,
+            emit_new_hypotheses=emit_new_hypotheses,
         )
         if result.generated_hypotheses:
             calibrated_list: List[Hypothesis] = []
@@ -384,6 +847,9 @@ class MarketForecastPipeline:
             for h_item in result.generated_hypotheses:
                 raw_prob = float(getattr(h_item, "probability", 0.5) or 0.5)
                 cal_item = self._apply_calibration_if_enabled(h_item, report)
+                cid = str(getattr(cal_item, "target_canonical_id", "") or "")
+                if cid in stats_by_cid:
+                    cal_item = self._attach_time_decay_metadata(cal_item, stats_by_cid[cid])
                 pending_decisions.append((cal_item, raw_prob))
                 calibrated_list.append(cal_item)
             self.reconciler.log_hypothesis_decisions_batch(
@@ -395,15 +861,20 @@ class MarketForecastPipeline:
             result = result.model_copy(update={"generated_hypotheses": calibrated_list})
         return result
 
-    def verify_and_diagnose(self, reference_time: Optional[datetime] = None) -> Tuple[EvaluationSummary, List[HealingDirective]]:
-        now = reference_time or datetime.now(timezone.utc)
+    def verify_and_diagnose(
+        self, reference_time: Optional[datetime] = None
+    ) -> Tuple[EvaluationSummary, List[HealingDirective]]:
+        now = _ensure_utc(reference_time) or datetime.now(timezone.utc)
         summary = self.evaluator.evaluate_due(reference_time=now)
         self.sync_calibration()
         directives: List[HealingDirective] = []
         for rec in summary.records:
             hyp_id = str(getattr(rec, "hypothesis_id", ""))
             hyp = self.hypothesis_store.get(hyp_id) if hyp_id else None
-            cid = str(getattr(rec, "target_canonical_id", "") or (getattr(hyp, "target_canonical_id", "") if hyp else ""))
+            cid = str(
+                getattr(rec, "target_canonical_id", "")
+                or (getattr(hyp, "target_canonical_id", "") if hyp else "")
+            )
             node = self.graph.get_node(cid) if cid else None
             directive: Optional[HealingDirective] = None
             if hyp is not None:
@@ -414,12 +885,21 @@ class MarketForecastPipeline:
                 actual_px = node.attributes.get("price")
             if actual_px is not None and hyp_id:
                 self.journal.record_outcome(
-                    hypothesis_id=hyp_id, actual_price=float(actual_px),
+                    hypothesis_id=hyp_id,
+                    actual_price=float(actual_px),
                     actual_direction=str(getattr(rec, "actual_direction", "") or "") or None,
-                    actual_delta_pct=float(getattr(rec, "actual_delta_pct")) if getattr(rec, "actual_delta_pct", None) is not None else None,
-                    direction_correct=bool(getattr(rec, "direction_correct")) if getattr(rec, "direction_correct", None) is not None else None,
-                    brier_score=float(getattr(rec, "brier_score")) if getattr(rec, "brier_score", None) is not None else None,
-                    absolute_error=float(getattr(rec, "absolute_error")) if getattr(rec, "absolute_error", None) is not None else None,
+                    actual_delta_pct=float(getattr(rec, "actual_delta_pct"))
+                    if getattr(rec, "actual_delta_pct", None) is not None
+                    else None,
+                    direction_correct=bool(getattr(rec, "direction_correct"))
+                    if getattr(rec, "direction_correct", None) is not None
+                    else None,
+                    brier_score=float(getattr(rec, "brier_score"))
+                    if getattr(rec, "brier_score", None) is not None
+                    else None,
+                    absolute_error=float(getattr(rec, "absolute_error"))
+                    if getattr(rec, "absolute_error", None) is not None
+                    else None,
                     root_cause=str(getattr(directive, "cause", None) or getattr(rec, "root_cause", "NONE") or "NONE"),
                     healing_action=str(getattr(directive, "action", None) or "NO_ACTION"),
                     diagnostic_notes=str(getattr(directive, "notes", "") or "") or None,
@@ -427,24 +907,42 @@ class MarketForecastPipeline:
                 )
         return summary, directives
 
-    def run_monthly_retrospective(self, days: int = 30, end_time: Optional[datetime] = None, write_files: bool = True) -> MonthlyRetrospectiveReport:
+    def run_monthly_retrospective(
+        self, days: int = 30, end_time: Optional[datetime] = None, write_files: bool = True
+    ) -> MonthlyRetrospectiveReport:
         return self.retrospective.analyze_period(days=days, end_time=end_time, write_files=write_files)
 
     def synthesize_system1_rule(
-        self, *, days: int = 30, report: Optional[MonthlyRetrospectiveReport] = None,
-        rule_id: str = "sys1_adaptive_sentiment_policy", rule_version: str = "1.1.0",
-        write_artifact: bool = True, persist_config_path: Optional[Path | str] = None, apply_to_pipeline: bool = True,
+        self,
+        *,
+        days: int = 30,
+        report: Optional[MonthlyRetrospectiveReport] = None,
+        rule_id: str = "sys1_adaptive_sentiment_policy",
+        rule_version: str = "1.1.0",
+        write_artifact: bool = True,
+        persist_config_path: Optional[Path | str] = None,
+        apply_to_pipeline: bool = True,
     ) -> RuleSynthesisResult:
         retro_report = report or self.run_monthly_retrospective(days=days, write_files=False)
         self.rule_synthesizer.base_config = self.strategy_config
-        synthesis = self.rule_synthesizer.synthesize_from_report(retro_report, rule_id=rule_id, rule_version=rule_version, write_artifact=write_artifact)
+        synthesis = self.rule_synthesizer.synthesize_from_report(
+            retro_report, rule_id=rule_id, rule_version=rule_version, write_artifact=write_artifact
+        )
         if persist_config_path is not None:
             target_cfg_path = Path(persist_config_path)
             target_cfg_path.parent.mkdir(parents=True, exist_ok=True)
             target_cfg_path.write_text(json.dumps(synthesis.updated_config, indent=2, ensure_ascii=False), encoding="utf-8")
         if apply_to_pipeline:
-            pol_raw = synthesis.updated_config.get("signal_policy") if isinstance(synthesis.updated_config.get("signal_policy"), dict) else {}
-            fc_raw = synthesis.updated_config.get("forecasting") if isinstance(synthesis.updated_config.get("forecasting"), dict) else {}
+            pol_raw = (
+                synthesis.updated_config.get("signal_policy")
+                if isinstance(synthesis.updated_config.get("signal_policy"), dict)
+                else {}
+            )
+            fc_raw = (
+                synthesis.updated_config.get("forecasting")
+                if isinstance(synthesis.updated_config.get("forecasting"), dict)
+                else {}
+            )
             min_hl = pol_raw.get("min_matched_headlines", fc_raw.get("min_matched_headlines_for_directional", 3))
             updated_policy = SignalPolicyConfig(
                 min_calibrated_probability=float(pol_raw.get("min_calibrated_probability", 0.60)),

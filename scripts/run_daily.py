@@ -1,9 +1,13 @@
 # File: scripts/run_daily.py
-# Version: 0.6.1 | Release Date: 2026-12-16
+# Version: 0.6.2 | Release Date: 2026-12-26
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Daily runner with single-line progress bar, ETA, deepseek-reasoner & cash-pool capital reinvestment.
-# DE: Taeglicher Runner mit einzeiliger Fortschrittsanzeige, ETA, deepseek-reasoner & Cash-Pool-Reinvestition.
+# EN: Daily runner with single-line progress bar, ETA, hybrid UTC/noon time anchor,
+#     full v0.6.2 capital_plan forwarding (stop-loss, max-hold, fallback guard, fees/spread),
+#     and token economics reporting.
+# DE: Taeglicher Runner mit einzeiliger Fortschrittsanzeige, ETA, hybridem UTC-/Mittags-Anker,
+#     vollstaendiger v0.6.2-capital_plan-Uebergabe (Stop-Loss, Max-Hold, Fallback-Sperre, Kosten)
+#     sowie Token-Oekonomie-Bericht.
 
 from __future__ import annotations
 
@@ -14,7 +18,10 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from wirtschaft_analyzer.capital_tracker import compute_cumulative_capital_report
+from wirtschaft_analyzer.capital_tracker import (
+    capital_kwargs_from_strategy_config,
+    compute_cumulative_capital_report,
+)
 from wirtschaft_analyzer.pipeline import MarketForecastPipeline
 from wirtschaft_analyzer.progress_ui import StageProgressTracker
 from wirtschaft_analyzer.token_tracker import (
@@ -24,6 +31,8 @@ from wirtschaft_analyzer.token_tracker import (
     load_token_pricing_config,
 )
 
+VERSION = "0.6.2"
+RELEASE_DATE = "2026-12-26"
 DEFAULT_SYSTEM1_SKILL_ID = "sys1_market_signal_skill"
 
 
@@ -37,6 +46,84 @@ def _load_strategy_raw(path: str | Path) -> Dict[str, Any]:
         return {}
     data = json.loads(cfg_path.read_text(encoding="utf-8"))
     return data if isinstance(data, dict) else {}
+
+
+def _resolve_reference_time(
+    as_of_date_arg: str,
+    time_anchor_mode: str = "auto",
+) -> Tuple[date, datetime, datetime, str]:
+    """
+    EN: Resolves (as_of_date, ref_dt, wall_now_utc, effective_anchor_mode).
+        - auto: live runs (no --as-of-date) use real UTC; explicit --as-of-date uses 12:00:00Z.
+        - utc: always uses current UTC time-of-day.
+        - noon: always anchors at 12:00:00Z (legacy v0.6.1 behavior).
+    DE: Loest (as_of_date, ref_dt, wall_now_utc, effective_anchor_mode) auf.
+        - auto: Live-Laeufe ohne --as-of-date nutzen echtes UTC; explizites Datum nutzt 12:00:00Z.
+        - utc: nutzt immer die aktuelle UTC-Tageszeit.
+        - noon: verankert immer bei 12:00:00Z (bisheriges v0.6.1-Verhalten).
+    """
+    wall_now = datetime.now(timezone.utc)
+    mode = str(time_anchor_mode or "auto").strip().lower()
+    if mode not in {"auto", "utc", "noon"}:
+        raise ValueError(f"Unsupported time_anchor_mode: {time_anchor_mode!r}")
+
+    explicit_raw = str(as_of_date_arg or "").strip()
+    if explicit_raw:
+        as_of = _parse_iso_date(explicit_raw)
+        if mode == "utc":
+            ref_dt = datetime.combine(as_of, wall_now.time(), tzinfo=timezone.utc)
+            return as_of, ref_dt, wall_now, "explicit_utc"
+        ref_dt = datetime(as_of.year, as_of.month, as_of.day, 12, 0, 0, tzinfo=timezone.utc)
+        return as_of, ref_dt, wall_now, "explicit_noon"
+
+    as_of = wall_now.date()
+    if mode == "noon":
+        ref_dt = datetime(as_of.year, as_of.month, as_of.day, 12, 0, 0, tzinfo=timezone.utc)
+        return as_of, ref_dt, wall_now, "live_noon"
+    return as_of, wall_now, wall_now, "live_utc"
+
+
+def _resolve_capital_kwargs(
+    args: argparse.Namespace,
+    raw_cfg: Dict[str, Any],
+) -> Tuple[date, Dict[str, Any]]:
+    """
+    EN: Loads supported v0.6.2 capital_plan parameters from strategy_config and overlays
+        explicit CLI arguments without overriding unspecified defaults from capital_tracker.py.
+    DE: Laedt unterstuetzte v0.6.2-capital_plan-Parameter aus strategy_config und ueberlagert
+        nur explizit angegebene CLI-Argumente, ohne Defaults aus capital_tracker.py zu ueberschreiben.
+    """
+    cap_plan = raw_cfg.get("capital_plan") if isinstance(raw_cfg.get("capital_plan"), dict) else {}
+    start_str = str(args.start_date or "").strip() or str(cap_plan.get("start_date") or "2026-11-30")
+    start_dt = _parse_iso_date(start_str)
+
+    cfg_path = Path(args.strategy_config)
+    cap_kwargs: Dict[str, Any] = (
+        dict(capital_kwargs_from_strategy_config(cfg_path)) if cfg_path.exists() else {}
+    )
+
+    if args.daily_eur is not None:
+        cap_kwargs["daily_contribution_eur"] = float(args.daily_eur)
+    if args.position_weight is not None:
+        cap_kwargs["max_position_weight"] = float(args.position_weight)
+    if args.stop_loss_pct is not None:
+        cap_kwargs["stop_loss_pct"] = float(args.stop_loss_pct)
+    if args.max_hold_days is not None:
+        cap_kwargs["max_hold_days"] = int(args.max_hold_days)
+    if args.use_trading_days is not None:
+        cap_kwargs["use_trading_days"] = bool(args.use_trading_days)
+    if args.min_buy_order_eur is not None:
+        cap_kwargs["min_buy_order_eur"] = float(args.min_buy_order_eur)
+    if args.fee_per_order_eur is not None:
+        cap_kwargs["fee_per_order_eur"] = float(args.fee_per_order_eur)
+    if args.spread_bps_per_side is not None:
+        cap_kwargs["spread_bps_per_side"] = float(args.spread_bps_per_side)
+    if args.block_buy_on_fallback is not None:
+        cap_kwargs["block_buy_on_fallback"] = bool(args.block_buy_on_fallback)
+    if args.block_same_day_reentry is not None:
+        cap_kwargs["block_same_day_reentry"] = bool(args.block_same_day_reentry)
+
+    return start_dt, cap_kwargs
 
 
 def _parse_semver_tuple(raw: str) -> Optional[Tuple[int, int, int]]:
@@ -56,7 +143,11 @@ def _apply_semantic_model_override(pipe: MarketForecastPipeline, model_name: str
     for target in [pipe] + list(vars(pipe).values()):
         if target is None:
             continue
-        pred = getattr(target, "semantic_predictor", None) if target is not pipe else getattr(pipe, "semantic_predictor", None)
+        pred = (
+            getattr(target, "semantic_predictor", None)
+            if target is not pipe
+            else getattr(pipe, "semantic_predictor", None)
+        )
         if pred is not None:
             for attr in ("model", "model_name"):
                 if hasattr(pred, attr):
@@ -119,9 +210,12 @@ def _render_markdown_summary(payload: Dict[str, Any]) -> str:
     saved_cur = tok["saved_with_sys1_sys2_current_model"]
     saved_oai = tok["saved_with_most_expensive_openai"]
 
+    daily_eur = float(cap.get("daily_contribution_eur", 17.0))
     lines = [
         f"# Daily Strategy, Capital & Token Economics Report ({payload['as_of_date']})",
         "",
+        f"- **Version:** `{payload.get('version', VERSION)}` (`{payload.get('release_date', RELEASE_DATE)}`)",
+        f"- **Time anchor (`ref_time_utc`):** `{payload.get('time_anchor_mode', 'unknown')}` / `{payload.get('ref_time_utc', '')}`",
         f"- **Data dir:** `{payload['data_dir']}`",
         f"- **Active LLM model:** `{payload.get('active_llm_model', 'deepseek-reasoner')}`",
         f"- **Quotes / News ingested:** `{col.get('quotes_ingested', 0)}` / `{col.get('news_ingested', 0)}`",
@@ -129,13 +223,17 @@ def _render_markdown_summary(payload: Dict[str, Any]) -> str:
         f"- **Skill evolution target / activated:** `{rec.get('target_skill_version')}` -> `{rec.get('evolved_version')}` (`{rec.get('evolution_activated')}`)",
         f"- **New hypotheses:** `{payload.get('new_hypotheses_count', 0)}`",
         "",
-        "## Cumulative Capital & Cash-Pool Reinvestment (Daily 17 EUR)",
+        f"## Cumulative Capital & Cash-Pool Reinvestment (Daily {daily_eur:.2f} EUR)",
         "",
         f"- **Allocation mode:** `{cap.get('allocation_mode', 'spot_cash_pool_reinvest')}` (`exit_on_bearish={cap.get('exit_on_bearish_signal', True)}`, `max_share={cap.get('max_single_position_share', 0.35):.0%}`)",
+        f"- **Risk & guards (v0.6.2):** `stop_loss_pct={cap.get('stop_loss_pct', 0.0)}%`, `max_hold_days={cap.get('max_hold_days', 0)}` (`use_trading_days={cap.get('use_trading_days', False)}`), `block_buy_on_fallback={cap.get('block_buy_on_fallback', True)}`, `block_same_day_reentry={cap.get('block_same_day_reentry', True)}`",
+        f"- **Execution costs & min order:** `min_buy_order_eur={cap.get('min_buy_order_eur', 0.0):.2f}`, `fee_per_order_eur={cap.get('fee_per_order_eur', 0.0):.2f}`, `spread_bps_per_side={cap.get('spread_bps_per_side', 0.0):.1f}` (`Fees={cap.get('total_fees_eur', 0.0):.2f} EUR`, `Spread={cap.get('total_spread_cost_eur', 0.0):.2f} EUR`)",
         f"- **Contribution days:** `{cap['contribution_days']}` (from `{cap['start_date']}`)",
         f"- **Principal (EUR):** `{cap['principal_eur']:.2f}`",
         f"- **Current equity (EUR):** `{cap['current_equity_eur']:.2f}` (`Invested={cap.get('invested_equity_eur', 0.0):.2f} EUR`, `Free Cash={cap.get('free_cash_eur', 0.0):.2f} EUR`, `Utilization={cap.get('capital_utilization_pct', 0.0):.1f}%`)",
-        f"- **SELL proceeds reinvested (EUR):** `{cap.get('total_sell_proceeds_reinvested_eur', 0.0):.2f}` (`BUYs={cap.get('executed_buys', 0)}`, `SELLs={cap.get('executed_sells', 0)}`, `BearishExits={cap.get('bearish_flip_exits', 0)}`)",
+        f"- **SELL proceeds reinvested (EUR):** `{cap.get('total_sell_proceeds_reinvested_eur', 0.0):.2f}` (`BUYs={cap.get('executed_buys', 0)}`, `SELLs={cap.get('executed_sells', 0)}`)",
+        f"- **Exit breakdown:** `stop_loss={cap.get('stop_loss_exits', 0)}`, `max_hold={cap.get('max_hold_exits', 0)}`, `bearish_flip={cap.get('bearish_flip_exits', 0)}`",
+        f"- **Skipped BUY guards:** `fallback_or_stale={cap.get('skipped_fallback_buys', 0)}`, `below_min_order={cap.get('skipped_min_order_buys', 0)}`, `same_day_reentry={cap.get('skipped_same_day_reentries', 0)}`",
         f"- **Strategy PnL (EUR):** `{cap['strategy_pnl_eur']:+.2f}` (`{cap['roi_pct']:+.2f}%` ROI)",
         f"- **Hit rate / Actionable signals:** `{cap['hit_rate_pct']:.2f}%` / `{cap['actionable_signals']}`",
         "",
@@ -156,7 +254,7 @@ def _render_markdown_summary(payload: Dict[str, Any]) -> str:
     else:
         for hyp_id, sig in signals.items():
             lines.append(
-                f"- `{hyp_id}` ({sig.get('ticker', 'N/A')}): **{sig.get('signal', 'HOLD')}** ? {sig.get('reason', '')}"
+                f"- `{hyp_id}` ({sig.get('ticker', 'N/A')}): **{sig.get('signal', 'HOLD')}** — {sig.get('reason', '')}"
             )
     lines.append("")
     lines.append("> Analytical research output only; not investment advice.")
@@ -165,7 +263,6 @@ def _render_markdown_summary(payload: Dict[str, Any]) -> str:
 
 async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
     raw_cfg = _load_strategy_raw(args.strategy_config)
-    cap_plan = raw_cfg.get("capital_plan") if isinstance(raw_cfg.get("capital_plan"), dict) else {}
     pricing_cfg = load_token_pricing_config(config_path=args.strategy_config, raw_config=raw_cfg)
 
     cur_model = args.current_model or pricing_cfg.current_model.model_name
@@ -193,20 +290,11 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
     )
     eur_per_usd = float(args.eur_per_usd) if args.eur_per_usd is not None else pricing_cfg.eur_per_usd
 
-    start_str = args.start_date or str(cap_plan.get("start_date") or "2026-11-30")
-    daily_eur = float(args.daily_eur) if args.daily_eur is not None else float(cap_plan.get("daily_contribution_eur", 17.0))
-    pos_weight = (
-        float(args.position_weight) if args.position_weight is not None else float(cap_plan.get("max_position_weight", 0.25))
+    start_dt, cap_kwargs = _resolve_capital_kwargs(args, raw_cfg)
+    as_of, ref_dt, wall_now, effective_anchor_mode = _resolve_reference_time(
+        args.as_of_date,
+        time_anchor_mode=args.time_anchor,
     )
-    reinvest_free_cash = bool(cap_plan.get("reinvest_free_cash", True))
-    allow_short = bool(cap_plan.get("allow_short", False))
-    hold_until_sell = bool(cap_plan.get("hold_until_sell", True))
-    exit_on_bearish_signal = bool(cap_plan.get("exit_on_bearish_signal", True))
-    max_single_share = float(cap_plan.get("max_single_position_share", 0.35))
-
-    as_of = _parse_iso_date(args.as_of_date) if args.as_of_date else datetime.now(timezone.utc).date()
-    start_dt = _parse_iso_date(start_str)
-    ref_dt = datetime(as_of.year, as_of.month, as_of.day, 12, 0, 0, tzinfo=timezone.utc)
 
     data_dir = Path(args.data_dir)
     journal_path = data_dir / "decision_journal.db"
@@ -231,17 +319,17 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
     _apply_semantic_model_override(pipe, cur_model)
 
     try:
-        progress.start_stage("collect", f"???? ????????? ? RSS ({len(pipe.instruments)} ?????)")
+        progress.start_stage("collect", f"Collect quotes & RSS ({len(pipe.instruments)} tickers)")
         collection_stats = await pipe.collect_live_cycle()
         progress.complete_stage(
-            f"{collection_stats.get('quotes_ingested', 0)} ?????????, {collection_stats.get('news_ingested', 0)} ????????"
+            f"{collection_stats.get('quotes_ingested', 0)} quotes, {collection_stats.get('news_ingested', 0)} headlines"
         )
 
         target_skill_version = _resolve_next_skill_version(pipe, args.next_skill_version)
         with DeepSeekUsageInterceptor() as usage_hook:
             progress.start_stage(
                 "reconcile",
-                f"?????? ? ????? ({cur_model})",
+                f"Reconcile & evolve ({cur_model})",
                 status_fn=lambda: f"LLM: {usage_hook.api_calls}",
             )
             reconcile_res = pipe.reconcile_and_evolve(
@@ -249,27 +337,28 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
                 next_skill_version=target_skill_version,
             )
             progress.complete_stage(
-                f"???????: {reconcile_res.get('reconciled_count', 0)}, ?????: v{target_skill_version}"
+                f"reconciled: {reconcile_res.get('reconciled_count', 0)}, skill: v{target_skill_version}"
             )
 
             progress.start_stage(
                 "hypotheses",
-                f"???????? ({cur_model})",
-                status_fn=lambda: f"LLM: {usage_hook.api_calls}, ???: {usage_hook.prompt_tokens + usage_hook.completion_tokens}",
+                f"Hypotheses ({cur_model})",
+                status_fn=lambda: f"LLM: {usage_hook.api_calls}, tok: {usage_hook.prompt_tokens + usage_hook.completion_tokens}",
             )
             hyps = await pipe.generate_hypotheses(
                 horizon_seconds=args.horizon_seconds,
                 reference_time=ref_dt,
             )
             progress.complete_stage(
-                f"???????: {len(hyps)}, ???: {usage_hook.prompt_tokens + usage_hook.completion_tokens}"
+                f"hypotheses: {len(hyps)}, tok: {usage_hook.prompt_tokens + usage_hook.completion_tokens}"
             )
         signals_snapshot = dict(pipe.last_signals)
     finally:
         progress.stop_heartbeat()
         pipe.close()
 
-    progress.start_stage("reports", "??????? (17 EUR/???? + ????????) ? ??????")
+    daily_label = float(cap_kwargs.get("daily_contribution_eur", 17.0))
+    progress.start_stage("reports", f"Capital ({daily_label:.0f} EUR/day + v0.6.2) & reports")
     sys2_count = sum(
         1
         for h in hyps
@@ -310,21 +399,20 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
         journal_path=journal_path,
         start_date=start_dt,
         as_of_date=as_of,
-        daily_contribution_eur=daily_eur,
-        max_position_weight=pos_weight,
-        reinvest_free_cash=reinvest_free_cash,
-        allow_short=allow_short,
-        hold_until_sell=hold_until_sell,
-        exit_on_bearish_signal=exit_on_bearish_signal,
-        max_single_position_share=max_single_share,
+        **cap_kwargs,
     )
 
     payload: Dict[str, Any] = {
-        "version": "0.6.1",
+        "version": VERSION,
+        "release_date": RELEASE_DATE,
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "wall_time_utc": wall_now.isoformat(),
+        "ref_time_utc": ref_dt.isoformat(),
+        "time_anchor_mode": effective_anchor_mode,
         "as_of_date": as_of.isoformat(),
         "data_dir": str(data_dir),
         "active_llm_model": cur_model,
+        "capital_plan_overrides": dict(cap_kwargs),
         "collection": collection_stats,
         "reconciliation": {
             "reconciled_count": reconcile_res.get("reconciled_count", 0),
@@ -347,22 +435,54 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
     md_path.write_text(_render_markdown_summary(payload), encoding="utf-8")
     payload["saved_files"] = {"json": str(json_path), "markdown": str(md_path)}
 
-    progress.complete_stage(f"??????: {json_path.name}")
+    progress.complete_stage(f"saved: {json_path.name}")
     progress.finish_all()
     return payload
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Run daily market pipeline, LLM-guided skill evolution, cash-pool 17 EUR/day capital & token report."
+        description=(
+            "Run daily market pipeline v0.6.2, LLM-guided skill evolution, "
+            "risk-guarded cash-pool capital report, and token economics."
+        )
     )
     parser.add_argument("--watchlist", default="config/watchlist.json", help="Path to watchlist JSON.")
     parser.add_argument("--strategy-config", default="config/strategy_and_retrospective.json", help="Strategy JSON.")
     parser.add_argument("--data-dir", default="data/live_10_stocks", help="Pipeline data directory.")
     parser.add_argument("--start-date", default="", help="Override contribution start date (YYYY-MM-DD).")
     parser.add_argument("--as-of-date", default="", help="Evaluation date (YYYY-MM-DD), defaults to today UTC.")
+    parser.add_argument(
+        "--time-anchor",
+        choices=("auto", "utc", "noon"),
+        default="auto",
+        help="Timestamp anchor: auto (real UTC live / 12:00Z explicit), utc, or noon (legacy v0.6.1).",
+    )
     parser.add_argument("--daily-eur", type=float, default=None, help="Override daily EUR contribution.")
     parser.add_argument("--position-weight", type=float, default=None, help="Override per-signal capital weight.")
+    parser.add_argument("--stop-loss-pct", type=float, default=None, help="Override v0.6.2 stop-loss threshold (%%).")
+    parser.add_argument("--max-hold-days", type=int, default=None, help="Override v0.6.2 max holding period (0 disables).")
+    parser.add_argument(
+        "--use-trading-days",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Count holding duration in active trading days instead of calendar days.",
+    )
+    parser.add_argument("--min-buy-order-eur", type=float, default=None, help="Override minimum BUY order size (EUR).")
+    parser.add_argument("--fee-per-order-eur", type=float, default=None, help="Override fixed fee per executed order (EUR).")
+    parser.add_argument("--spread-bps-per-side", type=float, default=None, help="Override half-spread cost per side (bps).")
+    parser.add_argument(
+        "--block-buy-on-fallback",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Block opening/topping-up BUY orders on fallback or stale data.",
+    )
+    parser.add_argument(
+        "--block-same-day-reentry",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Prevent buying back a ticker exited earlier on the same day.",
+    )
     parser.add_argument("--horizon-seconds", type=int, default=86400, help="Forecast horizon in seconds.")
     parser.add_argument(
         "--next-skill-version",
