@@ -3,10 +3,10 @@
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
 # EN: Closed-loop market pipeline with v0.6.2 EntityNode news index (bisect O(log N + K)),
-#     48h primary / 96h weekend-fallback news window, exponential time-decay diagnostics (H=24h),
-#     journal_policy forwarding, and TemporalEventGraph cache hook.
+#     news_freshness binding (48h primary / 96h fallback / H=24h / min_fresh_items / min_weight),
+#     graph_indexing flags, journal_policy forwarding, and TemporalEventGraph cache hook.
 # DE: Geschlossene Markt-Pipeline mit v0.6.2-EntityNode-News-Index (bisect O(log N + K)),
-#     48h-Primaer- / 96h-Wochenend-Fallback-Fenster, exponentiellem Time-Decay (H=24h),
+#     news_freshness-Anbindung (48h/96h/H=24h/min_fresh_items/min_weight), graph_indexing-Flags,
 #     journal_policy-Weiterleitung und TemporalEventGraph-Cache-Hook.
 
 from __future__ import annotations
@@ -115,13 +115,27 @@ def _resolve_journal_policy_kwargs(raw_cfg: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _resolve_graph_indexing_policy(raw_cfg: Dict[str, Any]) -> Dict[str, bool]:
+    """
+    EN: Reads graph_indexing flags controlling TickerNewsIndex and list_nodes() fallback behavior.
+    DE: Liest graph_indexing-Flags fuer TickerNewsIndex und das list_nodes()-Fallback-Verhalten.
+    """
+    gi = raw_cfg.get("graph_indexing") if isinstance(raw_cfg.get("graph_indexing"), dict) else {}
+    return {
+        "enable_ticker_news_index": bool(gi.get("enable_ticker_news_index", True)),
+        "keep_list_nodes_fallback": bool(gi.get("keep_list_nodes_fallback", True)),
+    }
+
+
 def _resolve_news_policy(raw_cfg: Dict[str, Any]) -> Dict[str, Any]:
     """
-    EN: Resolves news freshness window (48h primary / 96h weekend fallback) and time-decay
-        half-life (24h) settings from optional news_policy / time_decay / forecasting blocks.
-    DE: Loest Nachrichten-Zeitfenster (48h primaer / 96h Wochenend-Fallback) und Halbwertszeit
-        (24h) aus optionalen news_policy-/time_decay-/forecasting-Abschnitten auf.
+    EN: Resolves news freshness window (48h primary / 96h fallback), half-life (24h),
+        min_fresh_items_before_fallback (3), and min_weight from news_freshness (preferred),
+        with legacy fallback to news_policy / time_decay / forecasting / signal_policy.
+    DE: Loest Nachrichten-Zeitfenster (48h/96h), Halbwertszeit (24h), Mindestanzahl vor Fallback (3)
+        und min_weight bevorzugt aus news_freshness auf (Fallback: news_policy/time_decay).
     """
+    nf_cfg = raw_cfg.get("news_freshness") if isinstance(raw_cfg.get("news_freshness"), dict) else {}
     np_cfg = raw_cfg.get("news_policy") if isinstance(raw_cfg.get("news_policy"), dict) else {}
     td_cfg = raw_cfg.get("time_decay") if isinstance(raw_cfg.get("time_decay"), dict) else {}
     fc_cfg = raw_cfg.get("forecasting") if isinstance(raw_cfg.get("forecasting"), dict) else {}
@@ -135,6 +149,8 @@ def _resolve_news_policy(raw_cfg: Dict[str, Any]) -> Dict[str, Any]:
 
     enable_window = bool(
         _pick(
+            (nf_cfg, "enabled"),
+            (nf_cfg, "enable_time_decay_window"),
             (np_cfg, "enable_time_decay_window"),
             (td_cfg, "enabled"),
             (fc_cfg, "enable_time_decay_window"),
@@ -145,6 +161,8 @@ def _resolve_news_policy(raw_cfg: Dict[str, Any]) -> Dict[str, Any]:
         1.0,
         float(
             _pick(
+                (nf_cfg, "max_age_hours"),
+                (nf_cfg, "news_window_hours"),
                 (np_cfg, "news_window_hours"),
                 (np_cfg, "primary_window_hours"),
                 (np_cfg, "max_news_age_hours"),
@@ -159,6 +177,8 @@ def _resolve_news_policy(raw_cfg: Dict[str, Any]) -> Dict[str, Any]:
         primary_hours,
         float(
             _pick(
+                (nf_cfg, "fallback_max_age_hours"),
+                (nf_cfg, "weekend_fallback_hours"),
                 (np_cfg, "weekend_fallback_hours"),
                 (np_cfg, "fallback_window_hours"),
                 (td_cfg, "weekend_fallback_hours"),
@@ -171,6 +191,7 @@ def _resolve_news_policy(raw_cfg: Dict[str, Any]) -> Dict[str, Any]:
         1.0,
         float(
             _pick(
+                (nf_cfg, "half_life_hours"),
                 (np_cfg, "half_life_hours"),
                 (np_cfg, "time_decay_half_life_hours"),
                 (td_cfg, "half_life_hours"),
@@ -183,15 +204,29 @@ def _resolve_news_policy(raw_cfg: Dict[str, Any]) -> Dict[str, Any]:
         1,
         int(
             _pick(
+                (nf_cfg, "min_fresh_items_before_fallback"),
+                (nf_cfg, "min_headlines_before_fallback"),
                 (np_cfg, "min_headlines_before_fallback"),
                 (td_cfg, "min_headlines_before_fallback"),
-                (sp_cfg, "min_matched_headlines"),
                 (fc_cfg, "min_matched_headlines_for_directional"),
+                (sp_cfg, "min_matched_headlines"),
                 default=3,
             )
         ),
     )
+    min_weight = max(
+        0.0,
+        float(
+            _pick(
+                (nf_cfg, "min_weight"),
+                (np_cfg, "min_weight"),
+                (td_cfg, "min_weight"),
+                default=0.0,
+            )
+        ),
+    )
     raw_cap = _pick(
+        (nf_cfg, "max_headlines_per_ticker"),
         (np_cfg, "max_headlines_per_ticker"),
         (td_cfg, "max_headlines_per_ticker"),
         default=None,
@@ -204,6 +239,7 @@ def _resolve_news_policy(raw_cfg: Dict[str, Any]) -> Dict[str, Any]:
         "weekend_fallback_hours": fallback_hours,
         "half_life_hours": half_life_hours,
         "min_headlines_before_fallback": min_hl,
+        "min_weight": min_weight,
         "max_headlines_per_ticker": max_cap,
     }
 
@@ -212,10 +248,10 @@ class EntityNodeNewsIndex:
     """
     EN: In-memory EntityNode-aware news index supporting canonical_id, nested attributes
         (matched_ticker/ticker/published_at/sentiment_score), last_seen/first_seen fallback
-        timestamps, untagged '__ALL__' items, and O(log N + K) bisect window queries.
+        timestamps, untagged '__ALL__' items, min_weight filtering, and O(log N + K) bisect queries.
     DE: RAM-News-Index fuer EntityNode mit canonical_id, verschachtelten attributes
         (matched_ticker/ticker/published_at/sentiment_score), last_seen/first_seen-Fallback,
-        unmarkierten '__ALL__'-Eintraegen und O(log N + K)-bisect-Zeitfensterabfragen.
+        unmarkierten '__ALL__'-Eintraegen, min_weight-Filter und O(log N + K)-bisect-Abfragen.
     """
 
     def __init__(self) -> None:
@@ -333,15 +369,17 @@ class EntityNodeNewsIndex:
         weekend_fallback_hours: float = 96.0,
         half_life_hours: float = 24.0,
         min_headlines_before_fallback: int = 3,
+        min_weight: float = 0.0,
         max_headlines: Optional[int] = None,
         allow_weekend_fallback: bool = True,
     ) -> Tuple[List[str], Dict[str, Any]]:
         """
         EN: Returns newest-first canonical_ids within primary_window_hours, expanding to
-            weekend_fallback_hours when fewer than min_headlines_before_fallback match,
-            along with exponential time-decay sentiment diagnostics.
+            weekend_fallback_hours when fewer than min_headlines_before_fallback match
+            (after optional min_weight filtering), along with time-decay diagnostics.
         DE: Liefert canonical_ids (neueste zuerst) im primaeren Zeitfenster; erweitert auf
-            weekend_fallback_hours bei zu wenigen Schlagzeilen und berechnet Time-Decay-Metriken.
+            weekend_fallback_hours bei zu wenigen Treffern (nach optionalem min_weight-Filter)
+            und berechnet Time-Decay-Metriken.
         """
         t_up = str(ticker or "").strip().upper()
         ref_utc = _ensure_utc(reference_time) or datetime.now(timezone.utc)
@@ -349,15 +387,32 @@ class EntityNodeNewsIndex:
         fallback_h = max(primary_h, float(weekend_fallback_hours))
         half_life_h = max(1.0, float(half_life_hours))
         min_hl = max(1, int(min_headlines_before_fallback))
+        min_w = max(0.0, float(min_weight))
+
+        def _filter_min_weight(
+            items: List[Tuple[datetime, str, Optional[float]]],
+        ) -> Tuple[List[Tuple[datetime, str, Optional[float]]], int]:
+            if min_w <= 0.0:
+                return items, 0
+            kept: List[Tuple[datetime, str, Optional[float]]] = []
+            dropped = 0
+            for item in items:
+                age_h = max(0.0, (ref_utc - item[0]).total_seconds() / 3600.0)
+                weight = math.pow(0.5, age_h / half_life_h)
+                if weight >= min_w:
+                    kept.append(item)
+                else:
+                    dropped += 1
+            return kept, dropped
 
         primary_cutoff = ref_utc - timedelta(hours=primary_h)
-        hits = self._collect_window(t_up, primary_cutoff, ref_utc)
+        hits, dropped_min_w = _filter_min_weight(self._collect_window(t_up, primary_cutoff, ref_utc))
         window_used = primary_h
         used_weekend_fallback = False
 
         if allow_weekend_fallback and fallback_h > primary_h and len(hits) < min_hl:
             fallback_cutoff = ref_utc - timedelta(hours=fallback_h)
-            hits = self._collect_window(t_up, fallback_cutoff, ref_utc)
+            hits, dropped_min_w = _filter_min_weight(self._collect_window(t_up, fallback_cutoff, ref_utc))
             window_used = fallback_h
             used_weekend_fallback = True
 
@@ -396,6 +451,9 @@ class EntityNodeNewsIndex:
             "weekend_fallback_hours": round(fallback_h, 2),
             "used_weekend_fallback": used_weekend_fallback,
             "half_life_hours": round(half_life_h, 2),
+            "min_headlines_before_fallback": min_hl,
+            "min_weight_applied": round(min_w, 4),
+            "filtered_by_min_weight": dropped_min_w,
             "raw_count": raw_count,
             "selected_count": len(hits),
             "fresh_24h_count": fresh_24h_count,
@@ -409,9 +467,9 @@ class EntityNodeNewsIndex:
 class MarketForecastPipeline:
     """
     EN: Closed-loop orchestrator supporting disk SQLite, :memory: RAM mode, checkpoint snapshots,
-        v0.6.2 same-day journal upsert policy, EntityNode news index, and 48h/96h time-decay windowing.
+        v0.6.2 journal_policy, graph_indexing flags, EntityNode news index, and news_freshness decay.
     DE: Geschlossener Orchestrator mit Datei-SQLite, :memory:-RAM-Modus, Checkpoint-Snapshots,
-        v0.6.2-Journal-Policy, EntityNode-News-Index und 48h/96h-Time-Decay-Zeitfenster.
+        v0.6.2-journal_policy, graph_indexing-Flags, EntityNode-Index und news_freshness-Decay.
     """
 
     DEFAULT_SYSTEM1_SKILL_ID = "sys1_market_signal_skill"
@@ -440,11 +498,16 @@ class MarketForecastPipeline:
         self.enable_calibration = enable_calibration
         self.enable_self_healing = enable_self_healing
 
+        self.graph_indexing_policy: Dict[str, bool] = _resolve_graph_indexing_policy(self.strategy_config.raw)
+        self.enable_ticker_news_index: bool = bool(self.graph_indexing_policy["enable_ticker_news_index"])
+        self.keep_list_nodes_fallback: bool = bool(self.graph_indexing_policy["keep_list_nodes_fallback"])
+
         self.news_policy: Dict[str, Any] = _resolve_news_policy(self.strategy_config.raw)
         self.news_window_hours: float = float(self.news_policy["news_window_hours"])
         self.weekend_fallback_hours: float = float(self.news_policy["weekend_fallback_hours"])
         self.news_half_life_hours: float = float(self.news_policy["half_life_hours"])
         self.min_headlines_before_fallback: int = int(self.news_policy["min_headlines_before_fallback"])
+        self.news_min_weight: float = float(self.news_policy["min_weight"])
         self.max_headlines_per_ticker: Optional[int] = self.news_policy["max_headlines_per_ticker"]
         self.enable_time_decay_window: bool = bool(self.news_policy["enable_time_decay_window"])
         self.last_news_window_stats: Dict[str, Dict[str, Any]] = {}
@@ -455,9 +518,10 @@ class MarketForecastPipeline:
         ver_db: Path | str = ":memory:" if self.in_memory else (self.data_dir / "verification.db")
         journal_db: Path | str = ":memory:" if self.in_memory else (self.data_dir / "decision_journal.db")
 
-        # EN: Install mutation-invalidated list_nodes() cache hook on TemporalEventGraph once.
-        # DE: Mutations-invalidierten list_nodes()-Cache-Hook einmalig auf TemporalEventGraph setzen.
-        install_temporal_graph_news_index(TemporalEventGraph)
+        # EN: Install mutation-invalidated list_nodes() cache hook only when enabled in graph_indexing.
+        # DE: Mutations-invalidierten list_nodes()-Cache-Hook nur bei aktiviertem graph_indexing setzen.
+        if self.enable_ticker_news_index:
+            install_temporal_graph_news_index(TemporalEventGraph)
 
         self.graph = TemporalEventGraph(graph_db)
         self.alias_store = AliasMemoryStore(alias_db)
@@ -625,7 +689,7 @@ class MarketForecastPipeline:
         self, snapshot_dir: Path, *, extra_stores: Optional[Dict[str, Any]] = None
     ) -> Optional[Dict[str, Any]]:
         meta = load_replay_checkpoint_files(snapshot_dir=snapshot_dir, stores=self._snapshot_stores(extra_stores))
-        if meta is not None:
+        if meta is not None and self.enable_ticker_news_index:
             self.rebuild_news_index_from_graph()
         return meta
 
@@ -726,9 +790,10 @@ class MarketForecastPipeline:
         self.feed_collector.enable_self_healing = self.enable_self_healing
         self._news_index_populated = False
         stats = await self.feed_collector.collect_live_cycle()
-        # EN: Build the RAM EntityNode news index once instead of scanning SQLite per ticker.
-        # DE: RAM-EntityNode-News-Index einmalig aufbauen statt SQLite pro Ticker zu scannen.
-        self.rebuild_news_index_from_graph()
+        # EN: Build the RAM EntityNode news index once when enabled in graph_indexing.
+        # DE: RAM-EntityNode-News-Index einmalig aufbauen, sofern in graph_indexing aktiviert.
+        if self.enable_ticker_news_index:
+            self.rebuild_news_index_from_graph()
         return stats
 
     def _select_ticker_news_with_stats(
@@ -742,8 +807,15 @@ class MarketForecastPipeline:
     ) -> Tuple[List[str], Dict[str, Any]]:
         t_up = str(ticker or "").strip().upper()
         ref_utc = _ensure_utc(reference_time) or datetime.now(timezone.utc)
-        if not self._news_index_populated:
-            self.rebuild_news_index_from_graph()
+
+        if self.enable_ticker_news_index:
+            if not self._news_index_populated and self.keep_list_nodes_fallback:
+                self.rebuild_news_index_from_graph()
+            target_index = self.news_index
+        else:
+            target_index = EntityNodeNewsIndex()
+            if self.keep_list_nodes_fallback:
+                target_index.rebuild_from_nodes(self.graph.list_nodes())
 
         max_lookback_h = max(1.0, float(lookback_days) * 24.0)
         if self.enable_time_decay_window:
@@ -754,13 +826,14 @@ class MarketForecastPipeline:
             primary_h = max_lookback_h
             fallback_h = max_lookback_h
 
-        cids, stats = self.news_index.query_with_decay(
+        cids, stats = target_index.query_with_decay(
             t_up,
             ref_utc,
             primary_window_hours=primary_h,
             weekend_fallback_hours=fallback_h,
             half_life_hours=self.news_half_life_hours,
             min_headlines_before_fallback=self.min_headlines_before_fallback,
+            min_weight=self.news_min_weight,
             max_headlines=self.max_headlines_per_ticker,
             allow_weekend_fallback=allow_weekend_fallback and self.enable_time_decay_window,
         )
