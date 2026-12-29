@@ -1,13 +1,15 @@
 # File: scripts/run_daily.py
-# Version: 0.6.2 | Release Date: 2026-12-26
+# Version: 0.6.2 | Release Date: 2026-12-29
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Daily runner with single-line progress bar, ETA, hybrid UTC/noon time anchor,
-#     full v0.6.2 capital_plan forwarding (stop-loss, max-hold, fallback guard, fees/spread),
-#     and token economics reporting.
-# DE: Taeglicher Runner mit einzeiliger Fortschrittsanzeige, ETA, hybridem UTC-/Mittags-Anker,
-#     vollstaendiger v0.6.2-capital_plan-Uebergabe (Stop-Loss, Max-Hold, Fallback-Sperre, Kosten)
-#     sowie Token-Oekonomie-Bericht.
+# EN: Daily runner with single-line progress bar, ETA, hybrid UTC/noon time anchor
+#     (advancing live_utc ref_dt AFTER collect_live_cycle so freshly ingested RSS/quotes are never
+#     excluded by bisect_right), accurate System 2 hypothesis counting via metadata/rationale,
+#     full v0.6.2 capital_plan forwarding, and token economics reporting.
+# DE: Taeglicher Runner mit einzeiliger Fortschrittsanzeige, ETA, hybridem UTC-/Mittags-Anker
+#     (ref_dt in live_utc NACH collect_live_cycle aktualisiert, damit frische RSS/Kurse nicht
+#     durch bisect_right ausgeschlossen werden), korrekter System-2-Zaehlung ueber metadata/rationale,
+#     vollstaendiger v0.6.2-capital_plan-Uebergabe sowie Token-Oekonomie-Bericht.
 
 from __future__ import annotations
 
@@ -32,7 +34,7 @@ from wirtschaft_analyzer.token_tracker import (
 )
 
 VERSION = "0.6.2"
-RELEASE_DATE = "2026-12-26"
+RELEASE_DATE = "2026-12-29"
 DEFAULT_SYSTEM1_SKILL_ID = "sys1_market_signal_skill"
 
 
@@ -46,6 +48,53 @@ def _load_strategy_raw(path: str | Path) -> Dict[str, Any]:
         return {}
     data = json.loads(cfg_path.read_text(encoding="utf-8"))
     return data if isinstance(data, dict) else {}
+
+
+def _is_system2_hypothesis(hyp: Any) -> bool:
+    """
+    EN: Detects System 2 semantic hypotheses via metadata (track/source/model),
+        direct source attribute, or rationale prefix (hypotheses DB has no source column).
+    DE: Erkennt semantische System-2-Hypothesen ueber metadata (track/source/model),
+        source-Attribut oder Rationale-Praefix (hypotheses-DB hat keine source-Spalte).
+    """
+    meta = getattr(hyp, "metadata", None)
+    if isinstance(meta, dict):
+        track = str(meta.get("track") or "").upper()
+        if "SYSTEM_2" in track or "NEURAL" in track:
+            return True
+        meta_src = str(meta.get("source") or "").lower()
+        if any(tok in meta_src for tok in ("semantic", "deepseek", "llm")):
+            return True
+        meta_model = str(meta.get("model") or "").lower()
+        if "deepseek" in meta_model:
+            return True
+    direct_src = str(getattr(hyp, "source", "") or "").lower()
+    if any(tok in direct_src for tok in ("semantic", "deepseek")):
+        return True
+    rationale = str(getattr(hyp, "rationale", "") or "").lower()
+    if "system 2" in rationale or "deepseek" in rationale:
+        return True
+    return False
+
+
+def _advance_ref_dt_after_collect(
+    ref_dt: datetime,
+    wall_now: datetime,
+    as_of: date,
+    effective_anchor_mode: str,
+    post_collect_utc: datetime,
+) -> Tuple[datetime, datetime]:
+    """
+    EN: Advances live_utc (and same-day explicit_utc) ref_dt past collect_live_cycle() completion
+        so freshly fetched RSS headlines/quotes are never sliced out as future timestamps.
+    DE: Schiebt ref_dt bei live_utc (und heutigem explicit_utc) hinter collect_live_cycle(),
+        damit frisch geladene RSS-Schlagzeilen/Kurse nicht als zukuenftig gefiltert werden.
+    """
+    if effective_anchor_mode == "live_utc" and post_collect_utc > ref_dt:
+        return post_collect_utc, post_collect_utc
+    if effective_anchor_mode == "explicit_utc" and post_collect_utc.date() == as_of and post_collect_utc > ref_dt:
+        return post_collect_utc, post_collect_utc
+    return ref_dt, wall_now
 
 
 def _resolve_reference_time(
@@ -215,7 +264,7 @@ def _render_markdown_summary(payload: Dict[str, Any]) -> str:
         f"# Daily Strategy, Capital & Token Economics Report ({payload['as_of_date']})",
         "",
         f"- **Version:** `{payload.get('version', VERSION)}` (`{payload.get('release_date', RELEASE_DATE)}`)",
-        f"- **Time anchor (`ref_time_utc`):** `{payload.get('time_anchor_mode', 'unknown')}` / `{payload.get('ref_time_utc', '')}`",
+        f"- **Time anchor (`ref_time_utc`):** `{payload.get('time_anchor_mode', 'unknown')}` / `{payload.get('ref_time_utc', '')}` (collect started `{payload.get('collect_started_at_utc', '')}`)",
         f"- **Data dir:** `{payload['data_dir']}`",
         f"- **Active LLM model:** `{payload.get('active_llm_model', 'deepseek-reasoner')}`",
         f"- **Quotes / News ingested:** `{col.get('quotes_ingested', 0)}` / `{col.get('news_ingested', 0)}`",
@@ -295,6 +344,7 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
         args.as_of_date,
         time_anchor_mode=args.time_anchor,
     )
+    collect_started_at = wall_now
 
     data_dir = Path(args.data_dir)
     journal_path = data_dir / "decision_journal.db"
@@ -321,6 +371,11 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
     try:
         progress.start_stage("collect", f"Collect quotes & RSS ({len(pipe.instruments)} tickers)")
         collection_stats = await pipe.collect_live_cycle()
+        # EN: Advance live_utc ref_dt after collection so fresh timestamps never exceed ref_dt.
+        # DE: ref_dt bei live_utc nach Erfassung aktualisieren, damit frische News <= ref_dt bleiben.
+        ref_dt, wall_now = _advance_ref_dt_after_collect(
+            ref_dt, wall_now, as_of, effective_anchor_mode, datetime.now(timezone.utc)
+        )
         progress.complete_stage(
             f"{collection_stats.get('quotes_ingested', 0)} quotes, {collection_stats.get('news_ingested', 0)} headlines"
         )
@@ -359,12 +414,7 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
 
     daily_label = float(cap_kwargs.get("daily_contribution_eur", 17.0))
     progress.start_stage("reports", f"Capital ({daily_label:.0f} EUR/day + v0.6.2) & reports")
-    sys2_count = sum(
-        1
-        for h in hyps
-        if "semantic" in str(getattr(h, "source", "")).lower()
-        or "deepseek" in str(getattr(h, "source", "")).lower()
-    )
+    sys2_count = sum(1 for h in hyps if _is_system2_hypothesis(h))
     sys1_count = max(0, len(hyps) - sys2_count)
 
     token_tracker.record_run(
@@ -406,6 +456,7 @@ async def _run_cycle(args: argparse.Namespace) -> Dict[str, Any]:
         "version": VERSION,
         "release_date": RELEASE_DATE,
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "collect_started_at_utc": collect_started_at.isoformat(),
         "wall_time_utc": wall_now.isoformat(),
         "ref_time_utc": ref_dt.isoformat(),
         "time_anchor_mode": effective_anchor_mode,
@@ -456,7 +507,7 @@ def main() -> None:
         "--time-anchor",
         choices=("auto", "utc", "noon"),
         default="auto",
-        help="Timestamp anchor: auto (real UTC live / 12:00Z explicit), utc, or noon (legacy v0.6.1).",
+        help="Timestamp anchor: auto (real UTC live post-collect / 12:00Z explicit), utc, or noon (legacy v0.6.1).",
     )
     parser.add_argument("--daily-eur", type=float, default=None, help="Override daily EUR contribution.")
     parser.add_argument("--position-weight", type=float, default=None, help="Override per-signal capital weight.")
