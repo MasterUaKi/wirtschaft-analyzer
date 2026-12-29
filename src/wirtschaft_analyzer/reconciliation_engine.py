@@ -1,12 +1,17 @@
 # File: src/wirtschaft_analyzer/reconciliation_engine.py
-# Version: 0.6.0 | Release Date: 2026-12-14
+# Version: 0.6.2 | Release Date: 2026-12-29
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: System 1 skill execution, rollback, Top-K cross-sectional ranking, decision journaling, and reconciliation.
-# DE: System-1-Skill-Ausführung, Rollback, Top-K-Querschnitts-Ranking, Entscheidungsjournal und Abgleich.
+# EN: System 1 skill execution, rollback, Top-K cross-sectional ranking, decision journaling,
+#     and reconciliation with v0.6.2 block_fallback drift sync, boundary-safe ticker news
+#     matching, and per-cycle news stats caching.
+# DE: System-1-Skill-Ausfuehrung, Rollback, Top-K-Querschnitts-Ranking, Entscheidungsjournal
+#     und Abgleich mit v0.6.2-block_fallback-Sync, trennscharfem Ticker-Matching und
+#     Zyklus-Cache fuer News-Statistiken.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -17,15 +22,28 @@ from pycognition.temporal.graph import TemporalEventGraph
 from pycognition.verification import CalibrationReport
 
 from wirtschaft_analyzer.journal import DecisionJournalStore, _parse_dt
-from wirtschaft_analyzer.rule_synthesizer import RuleSynthesizer, extract_min_prob_from_skill_code
+from wirtschaft_analyzer.rule_synthesizer import (
+    RuleSynthesizer,
+    extract_block_fallback_from_skill_code,
+    extract_min_prob_from_skill_code,
+)
 from wirtschaft_analyzer.strategy_signals import ActionSignal, SignalEvaluation, StrategySignalEngine
+
+VERSION = "0.6.2"
+RELEASE_DATE = "2026-12-29"
+
+__all__ = [
+    "VERSION",
+    "RELEASE_DATE",
+    "SkillReconciliationManager",
+]
 
 
 class SkillReconciliationManager:
     """
     EN: Manages System 1 versioned skill execution/rollback, BUY/SELL/HOLD evaluation,
         cross-sectional Top-K signal filtering, decision journaling, and reconciliation.
-    DE: Verwaltet System-1-Skill-Ausführung/-Rollback, BUY/SELL/HOLD-Bewertung,
+    DE: Verwaltet System-1-Skill-Ausfuehrung/-Rollback, BUY/SELL/HOLD-Bewertung,
         Top-K-Signalfilterung, Entscheidungsjournal und Abgleich.
     """
 
@@ -148,18 +166,36 @@ class SkillReconciliationManager:
         return self.skill_registry.rollback(sid, target_version=target_version, reason=reason)
 
     def current_ticker_news_stats(self, ticker: str) -> Tuple[int, Optional[float]]:
-        t_upper = str(ticker or "").upper()
+        """
+        EN: Computes news count and mean sentiment for a ticker using exact metadata matches
+            and alphanumeric boundary-safe headline matching (preventing e.g. V->VALUE, LLY->REALLY,
+            SAP->DISAPPOINT, AIR->REPAIR false hits).
+        DE: Berechnet News-Anzahl und mittleres Sentiment fuer einen Ticker mit exaktem Metadaten-
+            und trennscharfem Schlagzeilen-Matching (vermeidet z.B. V->VALUE, LLY->REALLY, SAP->DISAPPOINT).
+        """
+        t_upper = str(ticker or "").strip().upper()
         base_sym = t_upper.split(".")[0] if "." in t_upper else t_upper
+        base_pat = (
+            re.compile(rf"(?<![A-Z0-9]){re.escape(base_sym)}(?![A-Z0-9])")
+            if base_sym
+            else None
+        )
         scores: List[float] = []
         for node in self.graph.list_nodes():
             attrs = node.attributes if isinstance(node.attributes, dict) else {}
             if "sentiment_score" not in attrs:
                 continue
-            matched = str(attrs.get("matched_ticker") or "").upper()
+            matched = str(attrs.get("matched_ticker") or "").strip().upper()
             headline = str(attrs.get("headline") or getattr(node, "canonical_name", "") or "").upper()
-            if (t_upper and (t_upper == matched or t_upper in headline)) or (
-                base_sym and (base_sym == matched or base_sym in headline)
-            ):
+            is_match = False
+            if t_upper and (t_upper == matched or t_upper in headline):
+                is_match = True
+            elif base_sym:
+                if base_sym == matched:
+                    is_match = True
+                elif base_pat is not None:
+                    is_match = bool(base_pat.search(headline))
+            if is_match:
                 try:
                     scores.append(float(attrs["sentiment_score"]))
                 except (TypeError, ValueError):
@@ -486,12 +522,18 @@ class SkillReconciliationManager:
             else ""
         )
         embedded_prob = extract_min_prob_from_skill_code(active_code)
+        embedded_block_fb = extract_block_fallback_from_skill_code(active_code)
         effective_min_prob = max(cfg_min_prob, embedded_prob) if embedded_prob is not None else cfg_min_prob
 
+        # EN: Pass embedded block_fallback so signal_policy drift (e.g. v2.19.0 False -> True)
+        #     syncs on the next cycle even when no new overconfidence misses occur.
+        # DE: Eingebettetes block_fallback uebergeben, damit Policy-Drift (z.B. v2.19.0 False -> True)
+        #     auch ohne neue Fehlschlaege im naechsten Zyklus synchronisiert wird.
         rule_spec = self.rule_synthesizer.synthesize_skill_from_mismatches(
             mismatches,
             current_min_prob=effective_min_prob,
             current_min_headlines=cfg_min_hl,
+            current_block_fallback=embedded_block_fb,
             rule_id=sid,
             rule_version=next_skill_version,
         )
@@ -548,15 +590,17 @@ class SkillReconciliationManager:
     ) -> Dict[str, Any]:
         """
         EN: Reconciles prior decisions against current prices and news sentiment,
-            skipping closed-market zero-delta quotes and honoring freeze_skill_evolution.
-        DE: Gleicht frühere Entscheidungen mit aktuellen Kursen ab, überspringt unveränderte
-            Wochenend-/Feiertagskurse und respektiert freeze_skill_evolution.
+            skipping closed-market zero-delta quotes, caching per-ticker news stats,
+            and honoring freeze_skill_evolution.
+        DE: Gleicht fruehere Entscheidungen mit aktuellen Kursen ab, ueberspringt unveraenderte
+            Wochenend-/Feiertagskurse, cached News-Stats pro Ticker und respektiert freeze_skill_evolution.
         """
         now = _parse_dt(reference_time) or datetime.now(timezone.utc)
         rows = self.journal.list_decisions_with_outcomes()
         mismatches: List[MismatchObservation] = []
         reconciled_count = 0
         skipped_unchanged_count = 0
+        news_stats_cache: Dict[str, Tuple[int, Optional[float]]] = {}
 
         skip_zero = (
             self._is_zero_price_change_skipped()
@@ -589,7 +633,9 @@ class SkillReconciliationManager:
                 if node and isinstance(node.attributes, dict) and node.attributes.get("price") is not None:
                     curr_px = float(node.attributes["price"])
 
-            curr_hl_count, curr_sent = self.current_ticker_news_stats(ticker)
+            if ticker not in news_stats_cache:
+                news_stats_cache[ticker] = self.current_ticker_news_stats(ticker)
+            curr_hl_count, curr_sent = news_stats_cache[ticker]
             hl_for_obs = curr_hl_count if curr_hl_count > 0 else int(row.get("matched_headlines_count") or 0)
             used_fb = bool(row.get("used_fallback_quote")) or bool(row.get("used_fallback_news"))
 
