@@ -1,14 +1,14 @@
 {
   "_meta": {
     "file": "config/strategy_30_topk.json",
-    "version": "0.6.0",
-    "release_date": "2026-12-14",
+    "version": "0.6.2",
+    "release_date": "2026-12-29",
     "author": "Oleh Riabtsev (MasterUaKi)",
     "repository": "https://github.com/MasterUaKi/wirtschaft-analyzer",
     "description": "30-stock DAX + S&P 100 strategy profile with cross-sectional Top-K signal ranking and sector cap"
   },
-  "version": "0.6.0",
-  "release_date": "2026-12-14",
+  "version": "0.6.2",
+  "release_date": "2026-12-29",
   "author": "Oleh Riabtsev (MasterUaKi)",
   "execution": {
     "worker_threads": 4,
@@ -55,7 +55,7 @@
     "min_buy_delta_pct": 0.5,
     "max_sell_delta_pct": -0.5,
     "min_matched_headlines": 10,
-    "allow_fallback_assisted_signals": true,
+    "allow_fallback_assisted_signals": false,
     "hold_on_stale_data": true,
     "hold_on_low_headline_count": true
   },
@@ -148,14 +148,15 @@
     "exit_on_bearish_signal": true,
     "stop_loss_pct": 4.0,
     "max_hold_days": 10,
-    "use_trading_days": false,
+    "use_trading_days": true,
     "fee_per_order_eur": 0.0,
     "spread_bps_per_side": 0.0,
     "min_buy_order_eur": 0.0,
-    "block_same_day_reentry": true
+    "block_same_day_reentry": true,
+    "block_buy_on_fallback": true
   },
   "token_pricing": {
-    "eur_per_usd": 0.92,
+    "eur_per_usd": 0.937,
     "current_model": {
       "model_name": "deepseek-reasoner",
       "input_per_1m_usd": 0.55,
@@ -178,7 +179,8 @@
     "deduplicate_same_day": true,
     "overwrite_pending_same_day": true,
     "protect_verified_rows": true,
-    "enforce_day_ticker_unique_index": false
+    "enforce_day_ticker_unique_index": false,
+    "partial_unique_index_since": "2026-12-03"
   },
   "graph_indexing": {
     "enable_ticker_news_index": true,
