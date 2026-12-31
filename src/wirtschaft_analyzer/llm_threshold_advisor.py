@@ -1,9 +1,11 @@
 # File: src/wirtschaft_analyzer/llm_threshold_advisor.py
-# Version: 0.3.10 | Release Date: 2026-12-02
+# Version: 0.6.2 | Release Date: 2026-12-31
 # Author: Oleh Riabtsev (MasterUaKi)
 # Repository: https://github.com/MasterUaKi/wirtschaft-analyzer
-# EN: Config-driven bidirectional DeepSeek LLM threshold advisor adapting min_prob inside configured corridor.
-# DE: Konfigurationsgesteuerter bidirektionaler DeepSeek-LLM-Advisor für die Anpassung von min_prob im Korridor.
+# EN: Config-driven bidirectional DeepSeek LLM threshold advisor adapting min_prob inside
+#     both the configured corridor [low, high] and per-cycle step window [base-relax, base+tighten].
+# DE: Konfigurationsgesteuerter bidirektionaler DeepSeek-LLM-Advisor fuer min_prob innerhalb
+#     des Korridors [low, high] und des Einzelschritt-Fensters [base-relax, base+tighten].
 
 from __future__ import annotations
 
@@ -16,9 +18,26 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 import httpx
 
+VERSION = "0.6.2"
+RELEASE_DATE = "2026-12-31"
+
 DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1"
 DEFAULT_ADVISOR_MODEL = "deepseek-reasoner"
 FALLBACK_ADVISOR_MODEL = "deepseek-chat"
+
+__all__ = [
+    "VERSION",
+    "RELEASE_DATE",
+    "DEFAULT_DEEPSEEK_BASE_URL",
+    "DEFAULT_ADVISOR_MODEL",
+    "FALLBACK_ADVISOR_MODEL",
+    "ThresholdAdaptationConfig",
+    "ThresholdAdvice",
+    "load_threshold_adaptation_config",
+    "clamp_min_prob_corridor",
+    "clamp_min_prob_step",
+    "LLMThresholdAdvisor",
+]
 
 
 @dataclass(frozen=True)
@@ -102,6 +121,32 @@ def clamp_min_prob_corridor(val: float, low: float = 0.62, high: float = 0.68) -
     return round(max(float(low), min(float(high), float(val))), 4)
 
 
+def clamp_min_prob_step(
+    suggested: float,
+    current_min_prob: float,
+    *,
+    low: float = 0.62,
+    high: float = 0.68,
+    tighten_step: float = 0.02,
+    relax_step: float = 0.02,
+) -> float:
+    """
+    EN: Clamps a proposed `min_calibrated_probability` into both `[low, high]` and the
+        per-cycle step window `[base - relax_step, base + tighten_step]`, where `base` is
+        `current_min_prob` clamped into `[low, high]`.
+    DE: Begrenzt `min_calibrated_probability` sowohl auf `[low, high]` als auch auf das
+        Einzelschritt-Fenster `[base - relax_step, base + tighten_step]`.
+    """
+    base = clamp_min_prob_corridor(float(current_min_prob), low, high)
+    if not math.isfinite(suggested):
+        return base
+    step_lo = max(float(low), base - max(0.0, float(relax_step)))
+    step_hi = min(float(high), base + max(0.0, float(tighten_step)))
+    if step_hi < step_lo:
+        step_lo, step_hi = step_hi, step_lo
+    return round(max(step_lo, min(step_hi, float(suggested))), 4)
+
+
 def _extract_json_object(raw_text: str) -> Optional[Dict[str, Any]]:
     text = raw_text.strip()
     if text.startswith("```"):
@@ -121,9 +166,11 @@ def _extract_json_object(raw_text: str) -> Optional[Dict[str, Any]]:
 class LLMThresholdAdvisor:
     """
     EN: Calls DeepSeek (deepseek-reasoner with fallback to deepseek-chat) to calibrate
-        `min_calibrated_probability` inside the configured `ThresholdAdaptationConfig` corridor.
+        `min_calibrated_probability` inside the configured `ThresholdAdaptationConfig` corridor
+        and enforce single-cycle step limits (`relax_step` / `tighten_step`) on LLM responses.
     DE: Ruft DeepSeek (deepseek-reasoner mit Fallback auf deepseek-chat) auf, um
-        `min_calibrated_probability` innerhalb des konfigurierten Korridors anzupassen.
+        `min_calibrated_probability` im Korridor anzupassen und Schrittgrenzen
+        (`relax_step` / `tighten_step`) fuer LLM-Antworten strikt einzuhalten.
     """
 
     def __init__(
@@ -176,7 +223,7 @@ class LLMThresholdAdvisor:
                 min_calibrated_probability=base_in_corridor,
                 rationale=(
                     f"EN: No recent overconfidence mismatches; holding min_prob at {base_in_corridor:.4f}. "
-                    f"DE: Keine aktuellen Überkonfidenz-Abweichungen; min_prob bleibt bei {base_in_corridor:.4f}."
+                    f"DE: Keine aktuellen Ueberkonfidenz-Abweichungen; min_prob bleibt bei {base_in_corridor:.4f}."
                 ),
                 used_llm=False,
                 model_name=self.model_name,
@@ -215,19 +262,25 @@ class LLMThresholdAdvisor:
         recent_actionable_signals: Optional[int] = None,
     ) -> ThresholdAdvice:
         """
-        EN: Queries DeepSeek LLM to adapt `min_calibrated_probability` bidirectionally inside configured corridor;
-            can raise on recent overconfidence or lower when actionable trades dry up.
-        DE: Fragt DeepSeek LLM zur bidirektionalen Anpassung von `min_calibrated_probability` im Korridor;
-            kann bei Überkonfidenz erhöhen oder bei Handelsflaute absenken.
+        EN: Queries DeepSeek LLM to adapt `min_calibrated_probability` bidirectionally inside
+            both `[low, high]` and `[base - relax_step, base + tighten_step]`.
+        DE: Fragt DeepSeek LLM zur bidirektionalen Anpassung von `min_calibrated_probability`
+            innerhalb von `[low, high]` und `[base - relax_step, base + tighten_step]`.
         """
         low = self.adaptation.min_prob_corridor_low
         high = self.adaptation.min_prob_corridor_high
+        relax_step = float(self.adaptation.relax_step)
+        tighten_step = float(self.adaptation.tighten_step)
+        cur_rounded = round(float(current_min_prob), 4)
+        base_in_corridor = clamp_min_prob_corridor(current_min_prob, low, high)
+        step_low = round(max(low, base_in_corridor - max(0.0, relax_step)), 4)
+        step_high = round(min(high, base_in_corridor + max(0.0, tighten_step)), 4)
+
         trade_starved = recent_actionable_signals is not None and int(recent_actionable_signals) == 0
         if not overconf_rows and not trade_starved:
-            held = clamp_min_prob_corridor(current_min_prob, low, high)
             return ThresholdAdvice(
-                min_calibrated_probability=held,
-                rationale=f"No recent overconfidence or trade drought; holding min_prob={held:.4f}.",
+                min_calibrated_probability=base_in_corridor,
+                rationale=f"No recent overconfidence or trade drought; holding min_prob={base_in_corridor:.4f}.",
                 used_llm=False,
                 model_name=self.model_name,
                 adjustment_direction="hold",
@@ -257,16 +310,21 @@ class LLMThresholdAdvisor:
 
         system_prompt = (
             "You are a quantitative risk calibration module for a neuro-symbolic stock signal pipeline. "
-            f"Calibrate `min_calibrated_probability` strictly inside the configured corridor [{low:.2f}, {high:.2f}]. "
-            f"Rules: (1) If recent overconfident misses are frequent, raise min_prob (up to {high:.2f}). "
+            f"Calibrate `min_calibrated_probability` strictly inside the configured corridor [{low:.2f}, {high:.2f}] "
+            f"and change it by at most +{tighten_step:.4f} (tighten) or -{relax_step:.4f} (relax) in one cycle, "
+            f"so your answer stays inside [{step_low:.4f}, {step_high:.4f}]. "
+            f"Rules: (1) If recent overconfident misses are frequent, raise min_prob (up to {step_high:.4f}). "
             f"(2) If recent_actionable_signals is 0 or min_prob is near {high:.2f} with few misses, lower min_prob "
-            f"(down toward {low:.2f}) so high-conviction BUY/SELL trades can execute. Never exceed [{low:.2f}, {high:.2f}]. "
+            f"(down toward {step_low:.4f}) so high-conviction BUY/SELL trades can execute. "
             'Respond ONLY with valid JSON: {"min_calibrated_probability": <float>, "rationale": "<concise explanation>"}.'
         )
         user_payload = json.dumps(
             {
-                "current_min_calibrated_probability": round(float(current_min_prob), 4),
+                "current_min_calibrated_probability": cur_rounded,
                 "allowed_corridor": [low, high],
+                "max_tighten_step": round(tighten_step, 4),
+                "max_relax_step": round(relax_step, 4),
+                "allowed_step_window": [step_low, step_high],
                 "recent_observations_count": int(total_observations),
                 "recent_overconfidence_count": len(overconf_rows),
                 "recent_actionable_buy_sell_count": recent_actionable_signals,
@@ -301,18 +359,32 @@ class LLMThresholdAdvisor:
                     content = str(body["choices"][0]["message"]["content"] or "")
                     parsed = _extract_json_object(content)
                     if parsed is not None and "min_calibrated_probability" in parsed:
-                        suggested = clamp_min_prob_corridor(float(parsed["min_calibrated_probability"]), low, high)
+                        raw_val = float(parsed["min_calibrated_probability"])
+                        raw_in_corridor = clamp_min_prob_corridor(raw_val, low, high)
+                        # EN: Enforce single-cycle relax_step / tighten_step cap on LLM output.
+                        # DE: Einzelschritt-Grenze (relax_step / tighten_step) auf LLM-Ausgabe erzwingen.
+                        suggested = clamp_min_prob_step(
+                            raw_val,
+                            current_min_prob,
+                            low=low,
+                            high=high,
+                            tighten_step=tighten_step,
+                            relax_step=relax_step,
+                        )
                         direction = (
                             "tighten"
-                            if suggested > current_min_prob
-                            else ("relax" if suggested < current_min_prob else "hold")
+                            if suggested > cur_rounded
+                            else ("relax" if suggested < cur_rounded else "hold")
                         )
                         reason_text = str(parsed.get("rationale") or "").strip()
+                        cap_note = ""
+                        if abs(suggested - raw_in_corridor) > 1e-4 or not math.isfinite(raw_val):
+                            cap_note = f" [step-capped from {raw_in_corridor:.4f} to {suggested:.4f}]"
                         return ThresholdAdvice(
                             min_calibrated_probability=suggested,
                             rationale=(
                                 f"EN: LLM advisor ({candidate_model}) adapted min_prob from "
-                                f"{current_min_prob:.4f} to {suggested:.4f} [{direction}]: {reason_text} "
+                                f"{current_min_prob:.4f} to {suggested:.4f} [{direction}]{cap_note}: {reason_text} "
                                 f"DE: LLM-Advisor ({candidate_model}) passte min_prob von "
                                 f"{current_min_prob:.4f} auf {suggested:.4f} an."
                             ),
